@@ -15,7 +15,7 @@ jobs:
 
       - name: Подготовка шаблонов экспорта
         run: |
-          mkdir -v -p ~/.local/share/godot/export_templates/
+          mkdir -p ~/.local/share/godot/export_templates/
           mv /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/4.3.stable || true
 
       - name: Импорт ресурсов
@@ -27,14 +27,12 @@ jobs:
 
       - name: Настройка Android (отладочный ключ)
         run: |
-          mkdir -v -p ~/.config/godot
-          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
-            -keystore /root/debug.keystore -storepass android \
-            -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          mkdir -p ~/.config/godot
           cat > ~/.config/godot/editor_settings-4.3.tres <<'EOS'
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
+          export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"
           export/android/android_sdk_path = "/usr/lib/android-sdk"
           export/android/debug_keystore = "/root/debug.keystore"
           export/android/debug_keystore_user = "androiddebugkey"
@@ -43,7 +41,7 @@ jobs:
 
       - name: Сборка APK
         run: |
-          mkdir -v -p build
+          mkdir -p build
           godot --headless --path . --export-debug "Android" build/kuznya.apk
 
       - uses: actions/upload-artifact@v4
