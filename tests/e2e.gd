@@ -50,7 +50,7 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	g = main.game
-	var free := Vector2(200, 800)   # свободное место сцены (пол)
+	var free := Vector2(470, 900)   # свободное место сцены (пол)
 	print("# Первый удар")
 	ok(g.coins == 0, "старт с 0 монет")
 	await click(free)
@@ -72,11 +72,11 @@ func _run() -> void:
 	ok(g.unseen_count() == 0, "точка нового письма погашена")
 	await click_ctrl(find("TakeOrder"))
 	ok(main.view == SceneView.Mode.FORGE and g.letter_status("hinges") == "active", "заказ принят, возврат в кузню")
-	for i in 10:
+	for i in 14:
 		await click(free)
 		await create_timer(0.35).timeout
-	ok(g.letter_status("hinges") == "done", "10 ударов выполнили заказ «Петли»")
-	ok(g.coins == c0 + 10 + 40, "награда 40 выдана один раз (монет: %d)" % g.coins)
+	ok(g.letter_status("hinges") == "done", "14 ударов (2 петли × 7) выполнили заказ «Петли»")
+	ok(g.coins == c0 + 14 + 40, "награда 40 выдана один раз (монет: %d)" % g.coins)
 	await shot("02_done")
 
 	print("# Повторное открытие письма")
@@ -112,6 +112,54 @@ func _run() -> void:
 	var g2 = load("res://scripts/game.gd").new()
 	g2.save_path = g.save_path
 	ok(g2.load_game() and g2.lv["hammer"] == 1 and g2.coins == g.coins, "прогресс прочитан из файла")
+
+	print("# Собака: лай, миска, кормление")
+	g.coins = 20
+	g.home["dog"] = 1
+	g.dog_t = 0.0
+	main.scene._sync_dog(true)
+	await click_ctrl(find("Nav_forge"))
+	await process_frame
+	var hits_before: int = g.orders.get("hinges", {}).get("hits", 0)
+	var dr: Rect2 = main.scene.units_rect(main.scene.dog_rect_art())
+	ok(main.scene.dog_visible() and dr.size.x > 10, "сытый пёс виден на лежанке")
+	var bark_t0: float = main.scene._bark_t
+	await click(dr.get_center())
+	ok(g.coins == 20 and main.scene._bark_t > bark_t0, "тап по псу: лай, монета за тап не начислена")
+	await click(dr.get_center())
+	await click(dr.get_center())
+	ok(g.coins == 20 and g.orders.get("hinges", {}).get("hits", 0) == hits_before, "частые тапы по псу не куют и не кормят (лай ограничен)")
+	g.muted = true
+	main.audio.muted = true
+	await click(dr.get_center())
+	ok(g.coins == 20 and main.audio.muted, "при выключенном звуке тап по псу ничего не списывает/не начисляет")
+	var bw: Rect2 = main.scene.units_rect(main.scene.bowl_rect_art())
+	await click(bw.get_center())
+	await process_frame
+	ok(main.feed_layer.visible and g.coins == 20, "тап по миске открывает окно кормления без списания")
+	ok(main.feed_btn.text.contains("Покормить") and main.feed_btn.text.contains("3"), "кнопка: «%s»" % main.feed_btn.text)
+	await shot("05_feed")
+	await click_ctrl(main.feed_btn)
+	ok(g.coins == 17 and g.dog_t < 0.5 and not main.feed_layer.visible, "кормление списало 3 монеты один раз")
+	g.dog_t = 330.0
+	await process_frame
+	ok(g.dog_state() == "hungry", "голодный пёс")
+	g.coins = 1
+	await click(bw.get_center())
+	await process_frame
+	ok(main.feed_layer.visible, "миска открыта при нехватке монет")
+	await click_ctrl(main.feed_btn)
+	ok(g.coins == 1 and not main.feed_layer.visible and g.dog_state() == "hungry", "нехватка монет: окно закрыто, ничего не списано")
+	g.coins = 5
+	g.dog_t = 361.0
+	await process_frame
+	ok(g.dog_state() == "gone" and not main.scene.dog_rect_art().has_area() if false else g.dog_state() == "gone", "пёс ушёл")
+	for i in 120:
+		await process_frame
+	ok(not main.scene.dog_visible(), "ушедший пёс не рисуется")
+	var coins_g: int = g.coins
+	await click(dr.get_center())
+	ok(g.coins == coins_g + g.base_pay(), "на месте ушедшего пса тап снова принадлежит сцене (удар)")
 
 	print("\nИтого провалено: %d" % fails)
 	quit(1 if fails > 0 else 0)

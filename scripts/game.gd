@@ -8,8 +8,9 @@ signal order_done(id: String, reward: int)
 signal letter_unlocked(id: String)
 signal rhythm_changed(active: bool)
 signal overheat_changed(active: bool)
+signal dog_event(kind: String)      # "hungry" | "left" | "returned" | "fed" | "arrived"
 
-const SAVE_VERSION := 1
+const SAVE_VERSION := 2
 
 var save_path := "user://kuznya_save.json"
 var autosave := true
@@ -18,8 +19,10 @@ var fake_now := -1
 # --- сохраняемое ---
 var coins := 0
 var lv := {"hammer": 0, "anvil": 0, "mastery": 0}
-var home := {"lamp": false, "plant": false, "bowl": false}
-var orders := {}      # id -> {"status": "active"|"done", "hits": int}
+var home := {"light": 0, "plant": 0, "dog": 0}   # уровни веток дома (0 — пусто)
+var muted := false   # звук выключен (сохраняется)
+var dog_t := 0.0      # секунд АКТИВНОЙ игры с последнего кормления (в фоне не идёт)
+var orders := {}      # id -> {"status": "active"|"done", "hits": int, "rhythm": int, "legacy": bool}
 var seen := {}        # id -> true (письмо открывали)
 
 # --- временное (не сохраняется) ---
@@ -158,21 +161,23 @@ func _progress_order(info: Dictionary) -> void:
 	var id := active_order_id()
 	if id == "":
 		return
-	var l := Cfg.letter(id)
 	var o: Dictionary = orders[id]
-	var total: int = int(l["count"]) * int(l["hits_each"])
+	var sp := Cfg.order_spec(id, bool(o.get("legacy", false)))
 	var before: int = int(o["hits"])
-	if before >= total:
-		return
-	o["hits"] = before + 1
-	if int(o["hits"]) % int(l["hits_each"]) == 0:
-		info["part_done"] = true
-	if int(o["hits"]) >= total and o["status"] == "active":
+	if before < int(sp["total"]):
+		o["hits"] = before + 1
+		if int(o["hits"]) % int(sp["hits_each"]) == 0:
+			info["part_done"] = true
+	# удары в ритме ×2 считаются по всему заказу, в том числе после изготовления деталей
+	if info["rhythm"] and int(o.get("rhythm", 0)) < int(sp["rhythm_need"]):
+		o["rhythm"] = int(o.get("rhythm", 0)) + 1
+	if int(o["hits"]) >= int(sp["total"]) and int(o.get("rhythm", 0)) >= int(sp["rhythm_need"]) \
+			and o["status"] == "active":
 		o["status"] = "done"           # награда выдаётся ровно один раз — в момент смены статуса
-		coins += int(l["reward"])
+		coins += int(sp["reward"])
 		info["order_done"] = id
-		info["reward"] = int(l["reward"])
-		order_done.emit(id, int(l["reward"]))
+		info["reward"] = int(sp["reward"])
+		order_done.emit(id, int(sp["reward"]))
 
 
 # ---------------------------------------------------------------- заказы
@@ -218,22 +223,25 @@ func take_order(id: String) -> Dictionary:
 		return {"ok": false, "reason": "already_active"}
 	if active_order_id() != "":
 		return {"ok": false, "reason": "busy"}
-	orders[id] = {"status": "active", "hits": 0}
+	orders[id] = {"status": "active", "hits": 0, "rhythm": 0, "legacy": false}
 	seen[id] = true
 	_commit()
 	return {"ok": true}
 
 
-## Сколько деталей уже готово у активного заказа: {id, part, done, count, hits, total}
+## Состояние активного заказа: {id, part, count, done, hits, total, rhythm, rhythm_need, reward, title}
 func order_progress() -> Dictionary:
 	var id := active_order_id()
 	if id == "":
 		return {}
 	var l := Cfg.letter(id)
-	var hits: int = int(orders[id]["hits"])
-	return {"id": id, "part": l["part"], "count": int(l["count"]),
-			"done": hits / int(l["hits_each"]), "hits": hits,
-			"total": int(l["count"]) * int(l["hits_each"]), "title": l["title"]}
+	var o: Dictionary = orders[id]
+	var sp := Cfg.order_spec(id, bool(o.get("legacy", false)))
+	var hits: int = int(o["hits"])
+	return {"id": id, "part": l["part"], "count": int(sp["count"]),
+			"done": mini(int(sp["count"]), hits / int(sp["hits_each"])), "hits": hits,
+			"total": int(sp["total"]), "rhythm": int(o.get("rhythm", 0)), "rhythm_need": int(sp["rhythm_need"]),
+			"reward": int(sp["reward"]), "title": l["title"], "hits_each": int(sp["hits_each"])}
 
 
 # ---------------------------------------------------------------- покупки
@@ -281,16 +289,97 @@ func buy_upgrade(kind: String) -> Dictionary:
 	return {"ok": true}
 
 
-func buy_home(id: String) -> Dictionary:
-	if home[id]:
-		return {"ok": false, "reason": "owned"}
-	var cost: int = int(Cfg.HOME_ITEMS[id]["cost"])
+func home_level(branch: String) -> int:
+	return int(home[branch])
+
+
+func home_maxed(branch: String) -> bool:
+	return home_level(branch) >= Cfg.HOME_BRANCHES[branch]["levels"].size()
+
+
+func home_cost(branch: String) -> int:
+	return -1 if home_maxed(branch) else int(Cfg.HOME_BRANCHES[branch]["levels"][home_level(branch)]["cost"])
+
+
+## Данные следующей ступени для окна покупки.
+func home_preview(branch: String) -> Dictionary:
+	var lvl := home_level(branch)
+	var d := {"level": lvl, "levels": Cfg.HOME_BRANCHES[branch]["levels"].size(), "maxed": home_maxed(branch),
+			"cost": home_cost(branch), "effect": ""}
+	if not d["maxed"]:
+		d["effect"] = str(Cfg.HOME_BRANCHES[branch]["levels"][lvl]["effect"])
+	return d
+
+
+func buy_home(branch: String) -> Dictionary:
+	if home_maxed(branch):
+		return {"ok": false, "reason": "max"}
+	var cost := home_cost(branch)
 	if coins < cost:
 		return {"ok": false, "reason": "funds", "missing": cost - coins}
 	coins -= cost
-	home[id] = true
+	home[branch] = home_level(branch) + 1
+	if branch == "dog" and home[branch] == 1:
+		dog_t = 0.0                    # пёс приходит сытым
+		dog_event.emit("arrived")
 	_commit()
 	return {"ok": true}
+
+
+# ---------------------------------------------------------------- собака
+## "none" (миски нет) | "fed" | "hungry" | "gone"
+func dog_state() -> String:
+	if home_level("dog") < 1:
+		return "none"
+	if dog_t >= Cfg.DOG_LEAVE_AT:
+		return "gone"
+	if dog_t >= Cfg.DOG_HUNGER_AT:
+		return "hungry"
+	return "fed"
+
+
+func bowl_full() -> bool:
+	return home_level("dog") >= 1 and dog_t < Cfg.DOG_BOWL_FULL_UNTIL
+
+
+## Через сколько активных секунд пёс проголодается (0 — уже).
+func dog_feed_in() -> int:
+	return int(ceil(maxf(0.0, Cfg.DOG_HUNGER_AT - dog_t)))
+
+
+## Секунд до ухода голодного пса (-1, если ещё не голоден или уже ушёл).
+func dog_leave_in() -> int:
+	if dog_state() != "hungry":
+		return -1
+	return int(ceil(Cfg.DOG_LEAVE_AT - dog_t))
+
+
+## Время активной игры: вызывается каждый кадр из сцены (dt ограничен, паузы/фон не считаются).
+func tick(dt: float) -> void:
+	if home_level("dog") < 1:
+		return
+	var before := dog_state()
+	dog_t += clampf(dt, 0.0, 1.0)
+	var after := dog_state()
+	if after != before:
+		if after == "hungry":
+			dog_event.emit("hungry")
+		elif after == "gone":
+			dog_event.emit("left")
+		changed.emit()
+
+
+func feed_dog() -> Dictionary:
+	if home_level("dog") < 1:
+		return {"ok": false, "reason": "nobowl"}
+	if coins < Cfg.DOG_FEED_COST:
+		return {"ok": false, "reason": "funds", "missing": Cfg.DOG_FEED_COST - coins}
+	var was_gone := dog_state() == "gone"
+	coins -= Cfg.DOG_FEED_COST
+	dog_t = 0.0
+	dog_event.emit("returned" if was_gone else "fed")
+	_commit()
+	return {"ok": true, "returned": was_gone}
 
 
 # ---------------------------------------------------------------- сохранение
@@ -301,7 +390,8 @@ func _commit() -> void:
 
 
 func save_game() -> void:
-	var data := {"v": SAVE_VERSION, "coins": coins, "lv": lv, "home": home, "orders": orders, "seen": seen}
+	var data := {"v": SAVE_VERSION, "coins": coins, "lv": lv, "home": home, "dog_t": dog_t, "muted": muted,
+			"orders": orders, "seen": seen}
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(data))
@@ -318,18 +408,44 @@ func load_game() -> bool:
 	f.close()
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return false
+	apply_data(parsed)
+	return true
+
+
+## Принимает сохранение любой версии. Повторное применение к уже новому формату безопасно.
+func apply_data(parsed: Dictionary) -> void:
+	var ver := int(parsed.get("v", 1))
 	coins = maxi(0, int(parsed.get("coins", 0)))
 	for k in lv:
 		lv[k] = clampi(int(parsed.get("lv", {}).get(k, 0)), 0, Cfg.UPGRADES[k]["levels"].size())
+	var ph: Dictionary = parsed.get("home", {})
+	home = {"light": 0, "plant": 0, "dog": 0}
+	if ver < 2 or ph.has("lamp") or ph.has("bowl"):
+		# v1: булевы покупки lamp/plant/bowl → первый уровень ветки без повторной оплаты
+		if bool(ph.get("lamp", false)): home["light"] = 1
+		if bool(ph.get("plant", false)): home["plant"] = 1
+		if bool(ph.get("bowl", false)): home["dog"] = 1
 	for k in home:
-		home[k] = bool(parsed.get("home", {}).get(k, false))
+		if ph.has(k) and typeof(ph[k]) != TYPE_BOOL:
+			home[k] = maxi(int(home[k]), clampi(int(ph[k]), 0, Cfg.HOME_BRANCHES[k]["levels"].size()))
+	# старый владелец миски получает сытого пса; иначе — сохранённое время кормления
+	if ver < 2:
+		dog_t = 0.0
+	else:
+		dog_t = clampf(float(parsed.get("dog_t", 0.0)), 0.0, 100000.0)
+	muted = bool(parsed.get("muted", false))
 	orders = {}
 	var po: Dictionary = parsed.get("orders", {})
 	for id in po:
 		if Cfg.letter(id).is_empty():
 			continue
 		var st := str(po[id].get("status", "active"))
-		orders[id] = {"status": st if st in ["active", "done"] else "active", "hits": maxi(0, int(po[id].get("hits", 0)))}
+		st = st if st in ["active", "done"] else "active"
+		var o := {"status": st, "hits": maxi(0, int(po[id].get("hits", 0))),
+				"rhythm": maxi(0, int(po[id].get("rhythm", 0))),
+				# заказ, начатый до обновления, заканчиваем на старых условиях
+				"legacy": bool(po[id].get("legacy", ver < 2 and st == "active"))}
+		orders[id] = o
 	# одновременно выполняется один заказ — лишние активные закрываем как незавершённые
 	var found := false
 	for id in orders.keys():
@@ -340,20 +456,20 @@ func load_game() -> bool:
 	seen = {}
 	for id in parsed.get("seen", {}):
 		seen[id] = true
-	# временное начинаем заново
+	# временное начинаем заново; пропущенное реальное время не засчитывается
 	streak_start = -1
 	last_hit = -1
 	rhythm = false
 	heat = 0.0
 	heat_t = -1
 	overheat_until = -1
-	return true
 
 
 func reset_all() -> void:
 	coins = 0
 	lv = {"hammer": 0, "anvil": 0, "mastery": 0}
-	home = {"lamp": false, "plant": false, "bowl": false}
+	home = {"light": 0, "plant": 0, "dog": 0}
+	dog_t = 0.0
 	orders = {}
 	seen = {}
 	streak_start = -1

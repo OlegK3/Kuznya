@@ -8,6 +8,7 @@ var _buy: AudioStreamWAV
 var _done: AudioStreamWAV
 var _deny: AudioStreamWAV
 var _hiss: AudioStreamWAV
+var _bark: AudioStreamWAV
 var _pool: Array[AudioStreamPlayer] = []
 var _i := 0
 var muted := false
@@ -21,6 +22,7 @@ func _ready() -> void:
 	_done = _tone([[523.0, 1.0], [659.0, 0.8], [784.0, 0.8], [1046.0, 0.7]], 0.5, 5.0)
 	_deny = _tone([[180.0, 1.0], [140.0, 0.8]], 0.16, 18.0)
 	_hiss = _noise(0.35, 7.0)
+	_bark = _bark_wav()
 	for n in 8:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -120,4 +122,26 @@ func _noise(dur: float, decay: float) -> AudioStreamWAV:
 		var t := float(i) / RATE
 		lp = lerpf(lp, rng.randf_range(-1.0, 1.0), 0.35)
 		s[i] = lp * exp(-t * decay) * 0.6
+	return _wav(s)
+
+
+## Мягкий приветливый «гав»: короткий тон с падающей высотой и шумовым дыханием.
+func play_bark() -> void:
+	_play(_bark, -6.0, randf_range(0.95, 1.08))
+
+
+func _bark_wav() -> AudioStreamWAV:
+	var n := int(RATE * 0.22)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var ph := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in n:
+		var t := float(i) / RATE
+		var f := 420.0 - 260.0 * (t / 0.22)
+		ph += TAU * f / RATE
+		var env := minf(t / 0.015, 1.0) * exp(-t * 14.0)
+		var v := sin(ph) * 0.6 + sin(ph * 2.0) * 0.25 + rng.randf_range(-1.0, 1.0) * 0.12
+		s[i] = v * env * 0.7
 	return _wav(s)

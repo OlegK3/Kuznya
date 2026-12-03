@@ -1,4 +1,4 @@
-# Кузня — первая играбельная версия
+# Кузня — версия 0.2 (детальная графика, 25 уровней, пёс)
 
 Вертикальный пиксельный кликер: Godot 4.3, GDScript, рендерер Compatibility, портрет.
 
@@ -10,8 +10,19 @@
 
 ## Тесты
 - Логика (без окна):  `godot --headless --path . -s tests/test_logic.gd`
+- Визуальная согласованность (поза удара, облики, PNG): `KUZNYA_SAVE=/tmp/v.json xvfb-run -a godot --path . --rendering-driver opengl3 -s tests/test_visual.gd`
+- Снимки: `KUZNYA_SAVE=/tmp/x.json xvfb-run -a -s "-screen 0 1080x2160x24" godot --path . --rendering-driver opengl3 --resolution 1080x2160 -s tests/after_shots.gd`
 - Сквозной цикл на реальных кликах (нужен экран, на сервере — `xvfb-run`):
   `KUZNYA_SAVE=/tmp/e2e.json xvfb-run -a -s "-screen 0 540x1080x24" godot --path . --rendering-driver opengl3 --resolution 540x1080 -s tests/e2e.gd`
+
+## Что нового в 0.2
+- Сцена рисуется в 720 арт-пикселях по ширине (было 180); масштаб кратен 1/4 физического пикселя (на 1080 px — ровно 1,5), фильтр NEAREST.
+- Присланная графика подключена: молоты, наковальни, кузнец (рабочее тело + отдельная рука), пёс в четырёх позах, лежанки, торшеры, растения, миска, корм. Поза удара считается из геометрии (`tools/process_art.py` → `scripts/art_meta.gd`): боёк всегда попадает в рабочую точку наковальни.
+- Мастерская: молот 25, наковальня 25, мастерство 20 ступеней (`scripts/config.gd`), прокручиваемая легенда, кнопка покупки закреплена.
+- Дом: свет / зелень / уголок пса по 10 ступеней, предпросмотр покупки в комнате, свет и зелень видны в окне кузни.
+- Письма: новые условия, 5 новых писем (мастерство 4/8/12/16/20), удары в «Ритме ×2» учитываются по всему заказу.
+- Собака: голод через 300 с активной игры, уход ещё через 60 с, кормление за 3 монеты, лай по тапу, переключатель звука.
+- Сохранение v2 (`user://kuznya_save.json`): миграция v1 безопасна и повторяема, активный старый заказ заканчивается на старых условиях.
 
 ## Баланс
 Все цены, длительности ритма/перегрева и тексты писем — `scripts/config.gd`.
@@ -22,7 +33,7 @@
 Иконка — `icon/forge-*.png`, подключена как `config/icon` и launcher-иконка Android.
 
 ## Android
-В `export_presets.cfg` есть пресет. Нужны Export Templates 4.3, Android SDK, JDK 17 и keystore (Editor Settings → Export → Android). APK здесь не собирался.
+В `export_presets.cfg` есть пресет. Нужны Export Templates 4.3, Android SDK, JDK 17 и keystore (Editor Settings → Export → Android). APK в этой среде не собирался (нет Android SDK); его собирает workflow GitHub Actions (`.github/workflows/android.yml`, настройки сохранены: импорт перед тестами, лимит 2 минуты, Java 17, Android SDK, debug-ключ, ETC2/ASTC).
 
 ## Сборка APK через GitHub
 1. Создайте репозиторий и загрузите в него содержимое этой папки (ветка `main`).
