@@ -39,6 +39,7 @@ var toast_lbl: Label
 var toast_tween: Tween
 
 var mail_box: VBoxContainer
+var mail_scroll: ScrollContainer
 var letter_back: Button
 var letter_text: Label
 var letter_sign: Label
@@ -75,8 +76,13 @@ var feed_btn: Button
 var feed_close: Button
 var dog_bubble: PanelContainer
 var dog_bubble_lbl: Label
-var sound_btn: Button
+var gear_btn: Button
+var settings_layer: Control
+var settings_sound_btn: Button
+var settings_sound_state: Label
+var _settings_opened_ms := 0
 var _bg := false
+var _cool_msg_ms := 0
 var _feed_opened_ms := 0
 
 var _inset_top := 0.0
@@ -97,6 +103,7 @@ func _ready() -> void:
 	scene.name = "Scene"
 	add_child(scene)
 	scene.setup(game)
+	scene.contact.connect(func(info): audio.play_hit(info))
 
 	safe = Control.new()
 	safe.name = "Safe"
@@ -112,6 +119,7 @@ func _ready() -> void:
 	_build_nav()
 	_build_toast()
 	_build_feed()
+	_build_settings()
 
 	game.rhythm_changed.connect(func(_a): _refresh_hud())
 	game.dog_event.connect(_on_dog_event)
@@ -143,7 +151,10 @@ func _layout() -> void:
 
 func _toggle_sound() -> void:
 	game.muted = not game.muted
-	audio.muted = game.muted
+	audio.muted = game.muted             # выключение гасит и звучащие эффекты, и музыку
+	if game.muted:
+		scene.player_on = false
+		audio.stop_melody()
 	game.save_game()
 	_style_sound()
 	if not game.muted:
@@ -151,23 +162,51 @@ func _toggle_sound() -> void:
 
 
 func _style_sound() -> void:
-	sound_btn.text = "Звук" if not game.muted else "Тихо"
-	var st := _sb(Color(0.05, 0.08, 0.22, 0.8), MINT if not game.muted else PANEL_LINE, 2, 22, Vector2(14, 4))
+	if settings_sound_btn == null:
+		return
+	var on: bool = not game.muted
+	settings_sound_state.text = "Вкл" if on else "Выкл"
+	var st := _sb(MINT if on else Color("#262f5e"), Color("#b8ffe6") if on else Color("#4a5a9a"), 2, 26, Vector2(18, 8))
 	for n in ["normal", "hover", "pressed", "focus", "disabled"]:
-		sound_btn.add_theme_stylebox_override(n, st)
-	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-		sound_btn.add_theme_color_override(c, MINT if not game.muted else MUTED)
-	sound_btn.add_theme_font_size_override("font_size", 24)
-	sound_btn.add_theme_font_override("font", FONT_SEMI)
+		settings_sound_btn.add_theme_stylebox_override(n, st)
+	settings_sound_state.add_theme_color_override("font_color", MINT_DARK if on else MUTED)
+
+
+## Пиксельная иконка из строк-шаблона (надёжно масштабируется без размытия).
+func _pix_tex(rows: Array, col := Color.WHITE) -> ImageTexture:
+	var h := rows.size()
+	var w: int = rows[0].length()
+	var im := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for y in h:
+		for x in w:
+			if rows[y][x] == "#":
+				im.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(im)
+
+
+const GEAR_ROWS := ["....###....", ".##.###.##.", ".#########.", "..###.###..", "####...####", "####...####", "####...####",
+		"..###.###..", ".#########.", ".##.###.##.", "....###...."]
+const HOUSE_ROWS := ["......#......", ".....###.....", "....#####....", "...#######...", "..#########..", ".###########.",
+		"..#########..", "..#########..", "..###...###..", "..###...###..", "..###...###.."]
+
+
+func _tex_icon(tex: Texture2D, size: Vector2) -> TextureRect:
+	var t := TextureRect.new()
+	t.texture = tex
+	t.custom_minimum_size = size
+	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	t.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return t
 
 
 func _place_hud() -> void:
 	var y := 22.0 + _inset_top
 	hud_coin_lbl.get_parent().position = Vector2(26, y)
-	hud_rhythm.position = Vector2(safe.size.x - 26.0 - hud_rhythm.size.x, y + 2)
+	hud_rhythm.position = Vector2(safe.size.x - 26.0 - hud_rhythm.size.x, y + 96)
 	hud_order.position = Vector2(26, y + 62)
-	sound_btn.position = Vector2(safe.size.x - 26.0 - sound_btn.size.x, y + 70)
-	sound_btn.visible = view == SceneView.Mode.FORGE
+	gear_btn.position = Vector2(safe.size.x - 22.0 - gear_btn.size.x, y - 4)
 
 
 func _place_hotspots() -> void:
@@ -321,12 +360,26 @@ func _build_hud() -> void:
 	hud_order.add_child(hud_order_lbl)
 	safe.add_child(hud_order)
 
-	sound_btn = Button.new()
-	sound_btn.name = "SoundButton"
-	sound_btn.focus_mode = Control.FOCUS_NONE
-	sound_btn.custom_minimum_size = Vector2(110, 52)
-	sound_btn.pressed.connect(_toggle_sound)
-	safe.add_child(sound_btn)
+	gear_btn = Button.new()
+	gear_btn.name = "SettingsButton"
+	gear_btn.focus_mode = Control.FOCUS_NONE
+	gear_btn.custom_minimum_size = Vector2(84, 84)
+	gear_btn.size = Vector2(84, 84)
+	var gst := _sb(Color(0.05, 0.08, 0.22, 0.82), PANEL_LINE, 2, 24)
+	for n in ["normal", "hover", "pressed", "focus", "disabled"]:
+		gear_btn.add_theme_stylebox_override(n, gst)
+	var gp := _sb(Color(0.13, 0.18, 0.36, 0.95), MINT, 2, 24)
+	gear_btn.add_theme_stylebox_override("pressed", gp)
+	var gi := _tex_icon(_pix_tex(GEAR_ROWS), Vector2(44, 44))
+	gi.modulate = TXT
+	gi.set_anchors_preset(Control.PRESET_FULL_RECT)
+	gi.offset_left = 20
+	gi.offset_right = -20
+	gi.offset_top = 20
+	gi.offset_bottom = -20
+	gear_btn.add_child(gi)
+	gear_btn.pressed.connect(open_settings)
+	safe.add_child(gear_btn)
 	title_lbl = _lbl("", 64, MINT, FONT_BOLD)
 	title_lbl.name = "Title"
 	title_lbl.add_theme_constant_override("outline_size", 12)
@@ -354,23 +407,44 @@ func _build_nav() -> void:
 	nav.add_child(bg)
 	var row := HBoxContainer.new()
 	row.set_anchors_preset(Control.PRESET_FULL_RECT)
-	row.add_theme_constant_override("separation", 0)
+	row.add_theme_constant_override("separation", 10)
+	row.offset_left = 14
+	row.offset_right = -14
+	row.offset_top = 8
+	row.offset_bottom = -8
 	nav.add_child(row)
 	for entry in [["forge", "Кузня"], ["shop", "Мастерская"], ["home", "Дом"]]:
 		var b := Button.new()
 		b.name = "Nav_" + entry[0]
-		b.text = entry[1]
+		b.text = ""
 		b.focus_mode = Control.FOCUS_NONE
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_style_btn(b, "ghost")
-		b.add_theme_font_size_override("font_size", 38)
-		b.add_theme_font_override("font", FONT_SEMI)
 		b.pressed.connect(_on_nav.bind(entry[0]))
+		var vb := VBoxContainer.new()
+		vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+		vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.add_theme_constant_override("separation", 0)
+		var ic: TextureRect
+		match entry[0]:
+			"forge":
+				ic = _icon("anvil_t1", Vector2(70, 42))
+			"shop":
+				ic = _icon("hammer_t1", Vector2(70, 42))
+			_:
+				ic = _tex_icon(_pix_tex(HOUSE_ROWS), Vector2(70, 42))
+		ic.name = "Icon"
+		vb.add_child(ic)
+		var lb := _lbl(entry[1], 24, MUTED, FONT_SEMI)
+		lb.name = "Text"
+		lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		vb.add_child(lb)
+		b.add_child(vb)
 		row.add_child(b)
 		nav_btns[entry[0]] = b
 	nav_line = ColorRect.new()
-	nav_line.color = MINT
+	nav_line.color = Color(0, 0, 0, 0)
 	nav_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	nav.add_child(nav_line)
 
@@ -414,18 +488,40 @@ func _bottom_box(h_offset := 0.0) -> VBoxContainer:
 
 # ---- письма
 func _build_mail() -> void:
-	mail_box = _bottom_box()
+	# список писем прокручивается по вертикали; выполненные уходят вниз
+	mail_scroll = ScrollContainer.new()
+	mail_scroll.name = "MailScroll"
+	mail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	mail_scroll.anchor_left = 0.0
+	mail_scroll.anchor_right = 1.0
+	mail_scroll.anchor_top = 0.0
+	mail_scroll.anchor_bottom = 1.0
+	mail_scroll.offset_left = 28
+	mail_scroll.offset_right = -28
+	mail_scroll.offset_top = 330
+	mail_scroll.offset_bottom = -(NAV_H + 22)
+	mail_box = VBoxContainer.new()
 	mail_box.name = "MailList"
-	safe.add_child(mail_box)
-	screens["mail"] = [mail_box]
+	mail_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mail_box.add_theme_constant_override("separation", 16)
+	mail_scroll.add_child(mail_box)
+	safe.add_child(mail_scroll)
+	screens["mail"] = [mail_scroll]
 
 
 func refresh_mail() -> void:
 	for c in mail_box.get_children():
 		c.queue_free()
 		mail_box.remove_child(c)
-	for l in Cfg.LETTERS:
-		mail_box.add_child(_letter_card(l))
+	var rank := {"active": 0, "new": 1, "locked": 2, "done": 3}
+	var list: Array = []
+	for i in Cfg.LETTERS.size():
+		var l: Dictionary = Cfg.LETTERS[i]
+		list.append([int(rank.get(game.letter_status(l["id"]), 1)), i, l])
+	list.sort_custom(func(a, b): return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]))
+	for e in list:
+		mail_box.add_child(_letter_card(e[2]))
+	mail_scroll.scroll_vertical = 0
 
 
 func _letter_card(l: Dictionary) -> Button:
@@ -433,7 +529,7 @@ func _letter_card(l: Dictionary) -> Button:
 	var b := Button.new()
 	b.name = "Letter_" + l["id"]
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(0, 132)
+	b.custom_minimum_size = Vector2(0, 150)
 	var dim := (st == "locked" or st == "done")
 	var normal := _sb(Color(0.09, 0.13, 0.28, 0.93 if not dim else 0.8), PANEL_LINE if st != "active" else MINT, 3 if st == "active" else 2, 28)
 	var pressed := normal.duplicate() as StyleBoxFlat
@@ -459,14 +555,22 @@ func _letter_card(l: Dictionary) -> Button:
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_theme_constant_override("separation", 2)
-	var title := _lbl(l["title"] if st != "locked" else "Закрытое письмо", 38, TXT if not dim else MUTED, FONT_BOLD)
+	var title := _lbl(l["title"] if st != "locked" else "Закрытое письмо", 30, TXT if not dim else MUTED, FONT_BOLD)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size = Vector2(60, 0)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(title)
 	var sub := l["author"] as String
 	if st == "locked":
-		sub = "Нужен кузнец ур. %d" % int(l["need_mastery"])
+		sub = _lock_reason(l)
 	else:
-		sub += " · награда %d" % int(l["reward"])
-	vb.add_child(_lbl(sub, 28, MUTED, FONT_REG))
+		sub += " · %d мон." % int(l["reward"])
+	var sub_l := _lbl(sub, 24, MUTED, FONT_REG)
+	sub_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub_l.custom_minimum_size = Vector2(60, 0)
+	sub_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_child(sub_l)
+	vb.custom_minimum_size = Vector2(0, 0)
 	h.add_child(vb)
 	# статус
 	match st:
@@ -486,20 +590,22 @@ func _letter_card(l: Dictionary) -> Button:
 				h.add_child(dp)
 		"active":
 			var tag := PanelContainer.new()
-			tag.add_theme_stylebox_override("panel", _sb(Color(0.05, 0.22, 0.22), MINT, 2, 20, Vector2(14, 4)))
-			tag.add_child(_lbl("В работе", 26, MINT, FONT_SEMI))
+			tag.add_theme_stylebox_override("panel", _sb(Color(0.05, 0.22, 0.22), MINT, 2, 20, Vector2(12, 1)))
+			tag.add_child(_lbl("В работе", 22, MINT, FONT_SEMI))
 			tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			tag.name = "ActiveTag"
-			h.add_child(tag)
+			tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			vb.add_child(tag)
 		"done":
 			var tag := PanelContainer.new()
-			tag.add_theme_stylebox_override("panel", _sb(Color(0.12, 0.17, 0.32), Color("#4a5a9a"), 2, 20, Vector2(14, 4)))
-			tag.add_child(_lbl("Выполнено", 26, MUTED, FONT_SEMI))
+			tag.add_theme_stylebox_override("panel", _sb(Color(0.12, 0.17, 0.32), Color("#4a5a9a"), 2, 20, Vector2(12, 1)))
+			tag.add_child(_lbl("Выполнено", 22, MUTED, FONT_SEMI))
 			tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			tag.name = "DoneTag"
-			h.add_child(tag)
+			tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			vb.add_child(tag)
 		"locked":
 			h.add_child(_lbl("🔒", 34, MUTED))
 	if st != "locked":
@@ -508,11 +614,17 @@ func _letter_card(l: Dictionary) -> Button:
 	return b
 
 
+func _lock_reason(l: Dictionary) -> String:
+	var after := str(l.get("after", ""))
+	if after != "" and not game.story_done(after):
+		return "Сначала: «%s»" % Cfg.letter(after)["title"]
+	return "Нужен кузнец ур. %d" % int(l["need_mastery"])
+
+
 func _on_letter_card(id: String) -> void:
 	if game.letter_status(id) == "locked":
 		audio.play_deny()
-		var need: int = Cfg.letter(id)["need_mastery"]
-		_toast("Нужно мастерство кузнеца, ур. %d" % need)
+		_toast(_lock_reason(Cfg.letter(id)))
 		return
 	game.mark_seen(id)
 	scene.letter_id = id
@@ -593,6 +705,10 @@ func order_conditions(id: String) -> String:
 	var t := "Нужно: %d × %d = %d уд." % [sp["count"], sp["hits_each"], sp["total"]]
 	if int(sp["rhythm_need"]) > 0:
 		t += ", %d из них в ритме ×2" % int(sp["rhythm_need"])
+	if sp["flash"]:
+		t += ". Удар во время вспышки даёт ×%d прогресса" % Cfg.FLASH_BOOST
+	if int(sp["clean_bonus"]) > 0:
+		t += ". Премия +%d, если выкуешь без пауз" % int(sp["clean_bonus"])
 	return t
 
 
@@ -871,7 +987,7 @@ func _on_buy_upgrade() -> void:
 
 
 # ---- дом
-const HOME_ICON := {"light": "lamp_t1", "plant": "plant_t1", "dog": "bowl_full"}
+const HOME_ICON := {"armchair": "armchair", "tv": "television", "light": "lamp_t1", "rug": "rug_home", "player": "record_player", "plant": "plant_t1", "dog": "bowl_full"}
 
 
 func _build_home() -> void:
@@ -887,18 +1003,18 @@ func _build_home() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
 	var chips := HBoxContainer.new()
-	chips.add_theme_constant_override("separation", 12)
+	chips.add_theme_constant_override("separation", 6)
 	chips.alignment = BoxContainer.ALIGNMENT_CENTER
 	for id in Cfg.HOME_ORDER:
 		var cb := Button.new()
 		cb.name = "Chip_" + id
 		cb.focus_mode = Control.FOCUS_NONE
-		cb.custom_minimum_size = Vector2(140, 84)
+		cb.custom_minimum_size = Vector2(60, 76)
 		cb.pressed.connect(_on_home_select.bind(id))
-		var ic := _icon(HOME_ICON[id], Vector2(56, 56))
+		var ic := _icon(HOME_ICON[id], Vector2(44, 56))
 		ic.set_anchors_preset(Control.PRESET_FULL_RECT)
-		ic.offset_left = 10
-		ic.offset_right = -10
+		ic.offset_left = 5
+		ic.offset_right = -5
 		ic.offset_top = 6
 		ic.offset_bottom = -6
 		cb.add_child(ic)
@@ -1011,6 +1127,7 @@ func set_view(m: int) -> void:
 		SceneView.Mode.MAIL:
 			title_lbl.text = "Письма"
 			refresh_mail()
+			mail_scroll.visible = true
 			mail_box.visible = true
 		SceneView.Mode.LETTER:
 			letter_back.visible = true
@@ -1035,9 +1152,18 @@ func set_view(m: int) -> void:
 		active = "home"
 	for k in nav_btns:
 		var b: Button = nav_btns[k]
-		var c := MINT if k == active else MUTED
-		for cn in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-			b.add_theme_color_override(cn, c)
+		var on: bool = (k == active)
+		var st := _sb(MINT if on else Color(0.07, 0.1, 0.24, 0.95), Color("#b8ffe6") if on else Color("#34437a"), 3 if on else 2, 20)
+		for sn in ["normal", "hover", "pressed", "focus", "disabled"]:
+			b.add_theme_stylebox_override(sn, st)
+		var ic: TextureRect = b.get_node("VBoxContainer/Icon") if b.has_node("VBoxContainer/Icon") else b.get_child(0).get_node("Icon")
+		var tx: Label = b.get_child(0).get_node("Text")
+		tx.add_theme_color_override("font_color", MINT_DARK if on else MUTED)
+		ic.modulate = MINT_DARK if (on and k == "home") else (Color.WHITE if on or k != "home" else MUTED)
+		if k == "home":
+			ic.modulate = MINT_DARK if on else MUTED
+		else:
+			ic.modulate = Color.WHITE if on else Color(1, 1, 1, 0.75)
 	_place_nav_line(active)
 	_place_hotspots()
 	_refresh_hud()
@@ -1046,8 +1172,7 @@ func set_view(m: int) -> void:
 func _place_nav_line(active: String) -> void:
 	await get_tree().process_frame
 	var b: Button = nav_btns[active]
-	nav_line.size = Vector2(b.size.x * 0.6, 6)
-	nav_line.position = Vector2(b.position.x + b.size.x * 0.2, NAV_H - 24)
+	nav_line.size = Vector2.ZERO
 
 
 # ================================================================== ввод и удар
@@ -1069,6 +1194,11 @@ func _tap_blocked(pos: Vector2) -> bool:
 
 ## Раздельная обработка: миска, пёс, письмо (ящик) и свободный тап. Тап по сцене = удар.
 func forge_tap(pos: Vector2) -> bool:
+	if settings_layer.visible or gear_btn.get_global_rect().has_point(pos):
+		return false
+	if view == SceneView.Mode.HOME:
+		home_tap(pos)
+		return false
 	if view != SceneView.Mode.FORGE or _tap_blocked(pos):
 		return false
 	if feed_layer.visible:
@@ -1082,8 +1212,10 @@ func forge_tap(pos: Vector2) -> bool:
 			_pet_dog()
 			return true
 	var info: Dictionary = game.hit()
-	scene.on_hit(info)
-	audio.play_hit(info)
+	if info["ignored"]:
+		return true
+	if not info["overheated"]:           # перегрев: тап ничего не делает, наковальня остывает
+		scene.on_hit(info)
 	_spawn_floater(info)
 	if info["overheat_started"]:
 		_float_text("Перегрев!", scene.art_to_units(scene.strike_point() + Vector2(-40, -150)), Color("#ff6a4a"), 44)
@@ -1093,10 +1225,15 @@ func forge_tap(pos: Vector2) -> bool:
 
 func _pet_dog() -> void:
 	if scene.bark():
-		audio.play_bark()
+		audio.play_bark(game.dog_age())
 
 
 func _spawn_floater(info: Dictionary) -> void:
+	if info["overheated"]:
+		if int(Time.get_ticks_msec()) - _cool_msg_ms > 900:
+			_cool_msg_ms = Time.get_ticks_msec()
+			_float_text("Остывает…", scene.art_to_units(scene.strike_point() + Vector2(-40, -190)), Color("#b4bcd8"), 40)
+		return
 	var txt := "+%d" % int(info["gain"])
 	var col := GOLD
 	var size := 52
@@ -1109,6 +1246,8 @@ func _spawn_floater(info: Dictionary) -> void:
 	var T0: Vector2 = scene.strike_point()
 	var p := scene.art_to_units(T0 + Vector2(randf_range(-30, 30), -190))
 	_float_text(txt, p, col, size)
+	if info["flash"]:
+		_float_text("Вспышка! ×%d" % Cfg.FLASH_BOOST, scene.art_to_units(T0 + Vector2(-50, -240)), Color("#ffe27a"), 46)
 	if info["order_done"] != "":
 		_float_text("+%d" % int(info["reward"]), scene.art_to_units(T0 + Vector2(-20, -260)), MINT, 70)
 
@@ -1195,7 +1334,7 @@ func close_feed() -> void:
 
 func refresh_feed() -> void:
 	var st: String = game.dog_state()
-	var cost := Cfg.DOG_FEED_COST
+	var cost: int = game.feed_cost()
 	match st:
 		"fed":
 			feed_title.text = "Миска"
@@ -1207,12 +1346,13 @@ func refresh_feed() -> void:
 		"gone":
 			feed_title.text = "Пёс ушёл"
 			feed_info.text = "Положи порцию в миску — пёс вернётся, лежанку покупать заново не нужно."
-	var key := "%s|%s" % [st, str(game.coins >= cost)]
+	feed_info.text += "\nПорция стоит %d: цена растёт вместе с доходом, а пёс с возрастом ест больше." % cost
+	var key := "%s|%s|%d" % [st, str(game.coins >= cost), cost]
 	if feed_btn.get_meta("key", "") != key:
 		feed_btn.set_meta("key", key)
 		feed_btn.set_meta("fs", 30)
 		if game.coins >= cost:
-			_set_btn(feed_btn, "Покормить · %d монеты" % cost, -1, "primary")
+			_set_btn(feed_btn, "Покормить · %d" % cost, cost, "primary") if false else _set_btn(feed_btn, "Покормить", cost, "primary")
 		else:
 			_set_btn(feed_btn, "Не хватает %d монет" % (cost - game.coins), -1, "locked")
 		feed_btn.reset_size()
@@ -1326,7 +1466,9 @@ func _process(d: float) -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED \
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		handle_back()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED \
 			or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_bg = true
 		if game:
@@ -1338,3 +1480,127 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		if game:
 			game.save_game()
+
+
+# ================================================================== настройки и кнопка «Назад»
+func _build_settings() -> void:
+	settings_layer = Control.new()
+	settings_layer.name = "SettingsLayer"
+	settings_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	settings_layer.visible = false
+	settings_layer.z_index = 60
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.02, 0.03, 0.1, 0.72)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP         # сцена под панелью не получает касаний
+	dim.gui_input.connect(func(ev):
+		if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed and Time.get_ticks_msec() - _settings_opened_ms > 250:
+			close_settings())
+	settings_layer.add_child(dim)
+	var panel := PanelContainer.new()
+	panel.name = "SettingsPanel"
+	panel.anchor_left = 0.0
+	panel.anchor_right = 1.0
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	panel.offset_left = 40
+	panel.offset_right = -40
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	panel.add_theme_stylebox_override("panel", _sb(PANEL, MINT, 3, 30, Vector2(26, 24)))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 22)
+	var head := _lbl("Настройки", 44, TXT, FONT_BOLD)
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(head)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	var lb := _lbl("Звук игры", 36, TXT, FONT_SEMI)
+	lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(lb)
+	settings_sound_btn = Button.new()
+	settings_sound_btn.name = "SoundToggle"
+	settings_sound_btn.focus_mode = Control.FOCUS_NONE
+	settings_sound_btn.custom_minimum_size = Vector2(150, 76)
+	settings_sound_btn.pressed.connect(_toggle_sound)
+	settings_sound_state = _lbl("Вкл", 34, MINT_DARK, FONT_BOLD)
+	settings_sound_state.set_anchors_preset(Control.PRESET_FULL_RECT)
+	settings_sound_state.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	settings_sound_state.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	settings_sound_btn.add_child(settings_sound_state)
+	row.add_child(settings_sound_btn)
+	v.add_child(row)
+	var hint := _lbl("Выключает эффекты, лай пса и музыку проигрывателя.", 24, MUTED, FONT_REG)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(hint)
+	var close := _mk_btn("Закрыть")
+	close.name = "SettingsClose"
+	close.custom_minimum_size = Vector2(0, 92)
+	close.set_meta("fs", 36)
+	_style_btn(close, "primary")
+	close.pressed.connect(close_settings)
+	v.add_child(close)
+	panel.add_child(v)
+	settings_layer.add_child(panel)
+	safe.add_child(settings_layer)
+
+
+func open_settings() -> void:
+	game.end_series()
+	_settings_opened_ms = Time.get_ticks_msec()
+	_style_sound()
+	settings_layer.visible = true
+
+
+func close_settings() -> void:
+	settings_layer.visible = false
+
+
+## Кнопка «Назад» Android: закрывает окно → возвращает на уровень выше → из кузни выходит из приложения.
+func handle_back() -> String:
+	if settings_layer.visible:
+		close_settings()
+		return "settings"
+	if feed_layer.visible:
+		close_feed()
+		return "feed"
+	match view:
+		SceneView.Mode.LETTER:
+			set_view(SceneView.Mode.MAIL)
+			return "mail"
+		SceneView.Mode.MAIL, SceneView.Mode.SHOP, SceneView.Mode.HOME:
+			set_view(SceneView.Mode.FORGE)
+			return "forge"
+	game.save_game()
+	get_tree().quit()
+	return "quit"
+
+
+## Касания комнаты: телевизор, кресло, проигрыватель; остальное выбирает покупку.
+func home_tap(pos: Vector2) -> void:
+	if view != SceneView.Mode.HOME or settings_layer.visible or _tap_blocked(pos):
+		return
+	if (home_root.get_child(0) as Control).get_global_rect().has_point(pos):
+		return
+	var id := scene.home_item_at(pos)
+	if id == "" or game.home_level(id) < 1:
+		return
+	match id:
+		"tv":
+			scene.tv_on = not scene.tv_on
+			audio.play_tick()
+		"armchair":
+			scene.smith_in_chair = not scene.smith_in_chair
+			audio.play_tick()
+		"player":
+			if scene.player_on:
+				scene.player_on = false
+				audio.stop_melody()
+			elif audio.play_melody():
+				scene.player_on = true
+			else:
+				_toast("Звук выключен в настройках")
+		"dog":
+			pass
+	scene.home_selected = id
+	refresh_home()

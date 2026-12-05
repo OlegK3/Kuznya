@@ -66,5 +66,40 @@ func _run() -> void:
 		hs.append(float(ArtMeta.M["dog_" + pose]["size"].y))
 	print("   высоты поз:", hs)
 	ok(hs.max() - hs.min() <= 20.0, "разница роста между позами ≤ 20 арт-пикселей")
+	print("# Новые кадры кузнеца, щенок, калитка, предметы дома")
+	var miss2 := 0
+	for t in range(1, 5):
+		for f in ["idle", "wind", "strike", "rebound"]:
+			for suf in ["", "_fist"]:
+				if not ResourceLoader.exists("res://art/smith_t%d_%s%s.png" % [t, f, suf]):
+					miss2 += 1
+	for age in range(3):
+		for pose in ["idle", "wag1", "wag2", "hungry", "bark", "walk1", "walk2", "eat", "sleep"]:
+			for suf in ["", "_r"]:
+				if not ResourceLoader.exists("res://art/dg%d_%s%s.png" % [age, pose, suf]):
+					miss2 += 1
+	for n in ["gate_closed", "gate_ajar", "gate_open", "gate_frame", "armchair", "television", "rug_home", "record_player",
+			"courtyard_lantern", "forge_sign"]:
+		if not ResourceLoader.exists("res://art/%s.png" % n):
+			miss2 += 1
+	ok(miss2 == 0, "16 кадров кузнеца с масками кулака, 3×9 поз пса, калитка и предметы на месте (%d отсутствуют)" % miss2)
+	var worst2 := 0.0
+	for st in range(1, 5):
+		for ht in range(1, 5):
+			for at in range(1, 5):
+				worst2 = maxf(worst2, float(sc._solve(st, ht, at)["err"]))
+	ok(worst2 < 0.6, "боёк попадает на рабочую точку во всех 64 сочетаниях, макс. ошибка %.2f арт-пикселей" % worst2)
+	var hs2 := []
+	for age in range(3):
+		hs2.append(float(ArtMeta.M["dg%d_idle" % age]["size"].y))
+	ok(hs2[0] < hs2[1] and hs2[1] < hs2[2], "размеры пса растут: щенок %s < подросток %s < взрослый %s" % hs2)
+	# фазы анимации и один контакт на удар
+	ok(sc.pose_at(10) == "wind" and sc.pose_at(80) == "strike" and sc.pose_at(150) == "rebound" and sc.pose_at(400) == "idle", "кадры идут wind → strike → rebound → idle")
+	var got := [0]
+	sc.contact.connect(func(_i): got[0] += 1)
+	sc.on_hit({"rhythm": false})
+	sc.on_hit({"rhythm": false})
+	await create_timer(0.25).timeout
+	ok(got[0] == 2, "два удара — два контакта (искры, звук) ровно по одному на удар")
 	print("\nИтого: %d проверок, провалено %d" % [checks, fails])
 	quit(1 if fails > 0 else 0)

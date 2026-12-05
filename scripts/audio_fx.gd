@@ -11,7 +11,13 @@ var _hiss: AudioStreamWAV
 var _bark: AudioStreamWAV
 var _pool: Array[AudioStreamPlayer] = []
 var _i := 0
-var muted := false
+var muted := false:
+	set(v):
+		muted = v
+		if v:
+			stop_all()
+var _music_p: AudioStreamPlayer
+var _melody: AudioStreamWAV
 
 
 func _ready() -> void:
@@ -23,6 +29,10 @@ func _ready() -> void:
 	_deny = _tone([[180.0, 1.0], [140.0, 0.8]], 0.16, 18.0)
 	_hiss = _noise(0.35, 7.0)
 	_bark = _bark_wav()
+	_melody = _melody_wav()
+	_music_p = AudioStreamPlayer.new()
+	_music_p.volume_db = -8.0
+	add_child(_music_p)
 	for n in 8:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -126,8 +136,61 @@ func _noise(dur: float, decay: float) -> AudioStreamWAV:
 
 
 ## Мягкий приветливый «гав»: короткий тон с падающей высотой и шумовым дыханием.
-func play_bark() -> void:
-	_play(_bark, -6.0, randf_range(0.95, 1.08))
+func play_bark(age := 2) -> void:
+	## Голос меняется с возрастом: щенок звонче, взрослый ниже.
+	var base: float = [1.45, 1.15, 0.85][clampi(age, 0, 2)]
+	_play(_bark, -6.0, base * randf_range(0.96, 1.05))
+
+
+## Выключение звука гасит и уже звучащие эффекты, и музыку проигрывателя.
+func stop_all() -> void:
+	for p in _pool:
+		p.stop()
+	if _music_p:
+		_music_p.stop()
+
+
+func play_melody() -> bool:
+	if muted or _music_p == null:
+		return false
+	_music_p.stream = _melody
+	_music_p.play()
+	return true
+
+
+func stop_melody() -> void:
+	if _music_p:
+		_music_p.stop()
+
+
+func is_melody() -> bool:
+	return _music_p != null and _music_p.playing
+
+
+## Короткая мелодия «музыкальной шкатулки» (~9 с, зациклена).
+func _melody_wav() -> AudioStreamWAV:
+	var notes := [392.0, 523.3, 659.3, 587.3, 523.3, 440.0, 392.0, 0.0, 440.0, 587.3, 698.5, 659.3, 587.3, 493.9, 523.3, 0.0]
+	var step := 0.55
+	var total := int(RATE * step * notes.size())
+	var s := PackedFloat32Array()
+	s.resize(total)
+	for k in notes.size():
+		var f: float = notes[k]
+		if f <= 0.0:
+			continue
+		var start := int(RATE * step * k)
+		var n := int(RATE * 0.9)
+		for i in n:
+			if start + i >= total:
+				break
+			var t := float(i) / RATE
+			var v := sin(TAU * f * t) * 0.55 + sin(TAU * f * 2.0 * t) * 0.22 + sin(TAU * f * 3.0 * t) * 0.08
+			s[start + i] += v * exp(-t * 4.5) * 0.5
+	var w := _wav(s)
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_begin = 0
+	w.loop_end = total
+	return w
 
 
 func _bark_wav() -> AudioStreamWAV:

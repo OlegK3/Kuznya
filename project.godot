@@ -5,6 +5,7 @@ config_version=5
 config/name="Кузня"
 config/description="Вертикальный пиксельный кликер про кузнеца"
 run/main_scene="res://scripts/main.tscn"
+config/quit_on_go_back=false
 config/features=PackedStringArray("4.3", "GL Compatibility")
 config/icon="res://icon/forge-512.png"
 

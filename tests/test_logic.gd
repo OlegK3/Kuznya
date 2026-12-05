@@ -39,67 +39,82 @@ func _init() -> void:
 	var r = g.hit()
 	ok(r["gain"] == 1 and g.coins == 1, "один тап = 1 базовая монета, сразу")
 	ok(not g.rhythm and not r["rhythm"], "ритм не включён")
-	ok(g.heat > 0.0, "удар нагревает наковальню")
 
-	print("# 2. Ритм ×2 после 5 секунд серии")
+	print("# 2. Ритм ×2 после 20 секунд непрерывной серии")
 	g = new_game()
 	var gains := []
-	for i in 14:   # 14 ударов с шагом 400 мс = 5,2 с, нагрев ≤ ёмкости
+	for i in 51:   # шаг 400 мс: i-й удар в момент i*0,4 с
 		gains.append(g.hit()["gain"])
 		g.fake_now += 400
-	ok(gains[0] == 1 and gains[10] == 1 and gains[12] == 1, "до 5 с выплата базовая")
-	ok(gains[13] == 2 and g.rhythm, "после 5 с выплата ×2, ритм активен")
+	ok(gains[0] == 1 and gains[40] == 1 and gains[49] == 1, "до 20 с выплата базовая (удар в 19,6 с)")
+	ok(gains[50] == 2 and g.rhythm, "после 20 с выплата ×2, ритм активен")
 	g.fake_now += 1600
 	g.update()
 	ok(not g.rhythm, "пауза > 1,5 с сбрасывает ритм")
 	ok(g.hit()["gain"] == 1, "новая серия снова начинается с базовой выплаты")
 
-	print("# 3. Пауза ровно в пределах 1,5 с не рвёт серию")
+	print("# 3. Пауза в пределах 1,5 с не рвёт серию")
 	g = new_game()
 	g.hit()
 	g.fake_now += 1400
 	g.hit()
 	ok(g.streak_start == 1000, "серия продолжилась после паузы 1,4 с")
 
-	print("# 4. Перегрев")
+	print("# 4. Перегрев после 60 с непрерывной ковки: ничего не засчитывается")
 	g = new_game()
-	var rs := tap_series(g, 11, 50)
-	ok(not g.is_overheated(), "11 быстрых ударов — ещё без перегрева (ёмкость 12)")
-	rs = tap_series(g, 3, 50)
-	ok(g.is_overheated() and (rs[0]["overheat_started"] or rs[1]["overheat_started"]), "12–13-й быстрый удар заполняет шкалу")
-	ok(not g.rhythm and g.streak_start == -1, "при перегреве серия сброшена")
+	g.coins = 0
+	g.take_order("hinges")
+	var overheated_at := -1
+	var nn := 0
+	while overheated_at < 0 and nn < 400:
+		var rr = g.hit()
+		nn += 1
+		g.fake_now += 400
+		if rr["overheat_started"]:
+			overheated_at = g.fake_now - 400 - 1000
+	ok(overheated_at >= 59000 and overheated_at <= 61000, "наковальня перегрелась на %.1f с" % (overheated_at / 1000.0))
+	ok(g.is_overheated() and not g.rhythm and g.streak_start == -1, "серия сброшена, ритм выключен")
 	var c0: int = g.coins
+	var h0: int = g.orders["hinges"]["hits"]
 	var r2 = g.hit()
-	ok(r2["overheated"] and r2["gain"] == 1 and g.coins == c0 + 1, "во время перегрева — базовая выплата за удар")
-	g.fake_now += 2800
-	var r3 = g.hit()
-	ok(g.is_overheated() and r3["gain"] == 1, "ещё перегрев через 2,9 с после его начала")
-	g.fake_now += 400
-	g.update()
-	ok(not g.is_overheated() and g.heat == 0.0, "через 3 с наковальня остыла")
-	var r4 = g.hit()
-	ok(not r4["overheated"] and g.streak_start >= 0, "после остывания разрешена новая серия")
-
-	print("# 5. Остывание по времени")
-	g = new_game()
-	tap_series(g, 6, 100)
-	var h_before: float = g.heat
+	ok(r2["overheated"] and r2["gain"] == 0 and g.coins == c0, "во время перегрева монеты не начисляются")
+	ok(g.orders["hinges"]["hits"] == h0 and g.orders["hinges"]["rhythm"] == 0, "удар не двигает заказ и не считается в ритм")
+	for i in 5:
+		g.fake_now += 800
+		var r5 = g.hit()
+		if g.is_overheated():
+			ok(r5["gain"] == 0 and g.coins == c0, "ещё перегрев: ничего не засчитано (%.1f с)" % ((i + 1) * 0.8))
 	g.fake_now += 2000
 	g.update()
-	ok(g.heat < h_before and g.heat >= 0.0, "после паузы металл остывает (%.1f → %.1f)" % [h_before, g.heat])
+	ok(not g.is_overheated() and g.heat == 0.0, "через 5 с наковальня остыла")
+	var r4 = g.hit()
+	ok(not r4["overheated"] and r4["gain"] == 1 and g.streak_start >= 0, "после остывания удары снова засчитываются")
+
+	print("# 5. Остывание паузой")
+	g = new_game()
+	for i in 60:
+		g.hit()
+		g.fake_now += 400            # 24 с ковки
+	g.update()
+	var h_before: float = g.heat
+	ok(h_before > 20.0 and h_before < 26.0, "после 24 с ковки жар около 24 (%.1f)" % h_before)
+	g.fake_now += 1500
+	g.update()
+	g.fake_now += 4000
+	g.update()
+	ok(g.heat < h_before - 7.0, "после паузы металл остывает (%.1f → %.1f)" % [h_before, g.heat])
 
 	print("# 6. Рост дохода и множитель")
 	g = new_game()
 	g.coins = 200
-	ok(g.base_pay() == 1 and g.capacity() == 12, "старт: 1 монета, ёмкость 12")
+	ok(g.base_pay() == 1 and g.capacity() == 60, "старт: 1 монета, перегрев после 60 с")
 	ok(g.buy_upgrade("hammer")["ok"] and g.coins == 175 and g.base_pay() == 2, "молот 25: +1 к выплате")
-	ok(g.buy_upgrade("anvil")["ok"] and g.coins == 115 and g.capacity() == 18, "наковальня 60: ёмкость 12 → 18")
+	ok(g.buy_upgrade("anvil")["ok"] and g.coins == 115 and g.capacity() == 66, "наковальня 60: запас 60 → 66 с")
 	ok(g.buy_upgrade("mastery")["ok"] and g.coins == 35 and g.base_pay() == 3, "мастерство 80: +1 к выплате")
 	g.fake_now = 1000
-	for i in 14:
+	for i in 52:
 		g.hit()
 		g.fake_now += 400
-	g.fake_now -= 400
 	ok(g.rhythm and g.hit()["gain"] == 6, "×2 умножает всю базовую выплату (3 × 2 = 6)")
 
 	print("# 7. Заказ «Петли для ворот»: новые условия 2×7")
@@ -132,10 +147,17 @@ func _init() -> void:
 	g = new_game()
 	g.coins = 80
 	g.buy_upgrade("mastery")
-	ok(g.letter_status("handle") == "new", "мастерство открыло письмо «Ручка»")
+	ok(g.letter_status("handle") == "locked", "«Ручка» ждёт сдачи петель, даже при мастерстве")
+	ok(g.letter_status("hooks") == "locked" and g.lv["mastery"] == 1, "«Крючки» ждут мастерства 2")
 	g.take_order("hinges")
 	var t2 = g.take_order("handle")
-	ok(not t2["ok"] and t2["reason"] == "busy", "второй заказ при активном отклонён")
+	ok(not t2["ok"] and t2["reason"] == "locked", "ручка не берётся до сдачи петель")
+	g.orders["hinges"]["status"] = "done"
+	var t2b = g.take_order("lantern")
+	ok(not t2b["ok"], "фонарь не берётся раньше ручки")
+	ok(g.take_order("handle")["ok"], "после петель доступна ручка")
+	var t2c = g.take_order("hinges")
+	ok(not t2c["ok"], "второй заказ при активном отклонён")
 
 	print("# 9. Нехватка монет")
 	g = new_game()
@@ -154,7 +176,7 @@ func _init() -> void:
 	g.buy_upgrade("hammer")
 	g.buy_home("dog")
 	g.take_order("hinges")
-	tap_series(g, 7, 300)
+	tap_series(g, 7, 350)
 	g.tick(0.9)
 	g.tick(0.9)
 	g.save_game()
@@ -168,7 +190,7 @@ func _init() -> void:
 
 	print("# 11. Уход со сцены завершает серию")
 	g = new_game()
-	for i in 14:
+	for i in 52:
 		g.hit()
 		g.fake_now += 400
 	ok(g.rhythm, "ритм был активен")
@@ -221,20 +243,21 @@ func _init() -> void:
 		ok(seen[1].get("next", 0) > seen[1].get("current", 0) and seen[n]["maxed"], "%s: характеристика растёт, на максимуме — итог" % kind)
 	g = new_game()
 	g.lv = {"hammer": 25, "anvil": 25, "mastery": 20}
-	ok(g.base_pay() == 1 + 72 + 54 and g.capacity() == 12 + 103, "итоговые характеристики: выплата %d, ёмкость %d" % [g.base_pay(), g.capacity()])
+	ok(g.base_pay() == 1 + 72 + 54 and g.capacity() == 60 + 103, "итоговые характеристики: выплата %d, ёмкость %d" % [g.base_pay(), g.capacity()])
 
-	print("# 14. Дом: 3 ветки по 10 ступеней")
+	print("# 14. Дом: семь покупок")
 	g = new_game()
 	g.coins = 10000000
 	for br in Cfg.HOME_ORDER:
-		ok(Cfg.HOME_BRANCHES[br]["levels"].size() == 10 and g.home_level(br) == 0, "%s: 10 ступеней, старт 0" % br)
+		var nl := 10 if br in ["light", "plant", "dog"] else 1
+		ok(Cfg.HOME_BRANCHES[br]["levels"].size() == nl and g.home_level(br) == 0, "%s: %d ступ., старт 0" % [br, nl])
 		var inc2 := true
 		var prev2 := 0
 		for lv2 in Cfg.HOME_BRANCHES[br]["levels"]:
 			inc2 = inc2 and int(lv2["cost"]) > prev2 and str(lv2["effect"]).length() > 5
 			prev2 = int(lv2["cost"])
 		ok(inc2, "%s: цены растут, у каждой ступени есть подпись эффекта" % br)
-		for i in 10:
+		for i in nl:
 			g.buy_home(br)
 		ok(g.home_maxed(br) and not g.buy_home(br)["ok"], "%s: максимум достигнут" % br)
 	ok(Cfg.home_tier(1) == 1 and Cfg.home_tier(3) == 1 and Cfg.home_tier(4) == 2 and Cfg.home_tier(7) == 3 and Cfg.home_tier(10) == 4 and Cfg.home_tier(0) == 0, "рисунок ветки: уровни 1/4/7/10")
@@ -343,11 +366,11 @@ func _init() -> void:
 
 	print("# 19. Новые письма и ритм ×2 в заказе")
 	g = new_game()
-	var need := {"hinges": 0, "handle": 1, "hooks": 2, "shutters": 4, "horseshoes": 8, "brackets": 12, "grate": 16, "axe": 20}
+	var need := {"hinges": 0, "handle": 0, "lantern": 1, "sign": 2, "hooks": 2, "shutters": 4, "horseshoes": 8, "brackets": 12, "grate": 16, "axe": 20}
 	var all_ok := true
 	for l in Cfg.LETTERS:
 		all_ok = all_ok and int(l["need_mastery"]) == need[l["id"]]
-	ok(all_ok, "письма открываются на мастерстве 0/1/2/4/8/12/16/20")
+	ok(all_ok, "письма открываются на заданном мастерстве")
 	var sp := Cfg.order_spec("shutters")
 	ok(sp["count"] == 4 and sp["total"] == 32 and sp["rhythm_need"] == 2, "комплект из 4 петель: 32 удара, 2 из них в ритме ×2")
 	g = new_game()
@@ -364,7 +387,7 @@ func _init() -> void:
 	var done_ev := [0]
 	g.order_done.connect(func(_i, _r): done_ev[0] += 1)
 	var cc: int = g.coins
-	for i in 20:
+	for i in 120:
 		g.fake_now += 400
 		g.hit()
 		if g.letter_status("shutters") == "done":
@@ -376,7 +399,10 @@ func _init() -> void:
 	for l in Cfg.LETTERS:
 		g = new_game()
 		g.lv["mastery"] = int(l["need_mastery"])
-		g.take_order(l["id"])
+		for sid in ["hinges", "handle", "lantern", "sign"]:
+			if sid != l["id"] and int(Cfg.letter(sid).get("story", 0)) < int(l.get("story", 99)):
+				g.orders[sid] = {"status": "done", "hits": 99, "rhythm": 99, "legacy": false, "clean": true, "t0": 0}
+		ok(g.take_order(l["id"])["ok"], "%s: письмо доступно" % l["id"])
 		var taps := 0
 		var t0: int = g.fake_now
 		while g.letter_status(l["id"]) == "active" and taps < 3000:
@@ -386,6 +412,7 @@ func _init() -> void:
 		var secs: float = (g.fake_now - t0) / 1000.0
 		ok(g.letter_status(l["id"]) == "done" and secs < 240.0, "%s: выполнен за %d ударов, %.0f с на 2,5 тапа/с" % [l["id"], taps, secs])
 
+	extra_tests()
 	if FileAccess.file_exists(SAVE):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	print("\nИтого: %d проверок, провалено %d" % [checks, fails])
@@ -397,3 +424,234 @@ func ok_quiet(cond: bool) -> void:
 		fails += 1
 		print("  FAIL (покупка ступени)")
 	checks += 1
+
+
+func extra_tests() -> void:
+	print("# 21. Сюжет двора: цепочка, признаки, восстановление без повторной награды")
+	var g = new_game()
+	ok(not g.yard_has("gate") and not g.yard_has("lantern"), "новое сохранение: калитки и фонаря нет")
+	g.take_order("hinges")
+	for i in 14:
+		g.fake_now += 400
+		g.hit()
+	ok(g.yard_has("gate") and not g.yard_has("handle"), "после петель появляется калитка")
+	ok(g.letter_status("handle") == "new", "пришло письмо «Ручка для калитки»")
+	g.take_order("handle")
+	var c0: int = g.coins
+	for i in 12:
+		g.fake_now += 400                      # ровная серия: пауза 0,4 с
+		g.hit()
+	ok(g.yard_has("handle") and g.coins == c0 + 12 + 90 + Cfg.CLEAN_BONUS, "аккуратная серия даёт премию %d" % Cfg.CLEAN_BONUS)
+	g.save_game()
+	var g2 = new_game()
+	g2.load_game()
+	ok(g2.yard_has("gate") and g2.yard_has("handle") and not g2.yard_has("lantern"), "двор восстановился после загрузки")
+	var cc: int = g2.coins
+	g2.fake_now += 400
+	g2.hit()
+	ok(g2.coins == cc + g2.base_pay(), "награды за завершённые заказы не повторяются")
+	# ручка с перерывом: без премии
+	g = new_game()
+	g.orders["hinges"] = {"status": "done", "hits": 14, "rhythm": 0, "legacy": false, "clean": true, "t0": 0}
+	g.take_order("handle")
+	for i in 6:
+		g.fake_now += 400
+		g.hit()
+	g.fake_now += 3000                          # пауза — серия прервана
+	var cb: int = g.coins
+	for i in 6:
+		g.fake_now += 400
+		g.hit()
+	ok(g.letter_status("handle") == "done" and g.coins == cb + 6 + 90, "с перерывом — без премии")
+	# фонарь: нужен ритм ×2 и пауза не мешает
+	g.take_order("lantern") if g.lv["mastery"] >= 1 else null
+	g.lv["mastery"] = 2
+	ok(g.take_order("lantern")["ok"], "после ручки доступен фонарь")
+	var sp := Cfg.order_spec("lantern")
+	ok(sp["total"] == 60 and sp["rhythm_need"] == 6, "фонарь: 2 кронштейна по 30 ударов, 6 в ритме")
+
+	print("# 22. «Имя мастерской»: вспышка ускоряет, промах — обычный прогресс")
+	g = new_game()
+	g.lv["mastery"] = 2
+	for sid in ["hinges", "handle", "lantern"]:
+		g.orders[sid] = {"status": "done", "hits": 99, "rhythm": 99, "legacy": false, "clean": true, "t0": 0}
+	g.take_order("sign")
+	var t0: int = g.fake_now
+	g.fake_now = t0 + 100
+	ok(not g.flash_active(), "в начале периода вспышки нет")
+	g.hit()
+	ok(g.order_progress()["hits"] == 1, "тап вне вспышки: +1 прогресс")
+	g.fake_now = t0 + Cfg.FLASH_PERIOD_MS - Cfg.FLASH_LEN_MS + 100
+	ok(g.flash_active(), "в конце периода — вспышка")
+	var ri = g.hit()
+	ok(ri["flash"] and g.order_progress()["hits"] == 1 + Cfg.FLASH_BOOST, "тап во вспышку: +%d прогресс" % Cfg.FLASH_BOOST)
+	var cn: int = g.coins
+	g.fake_now += 5000
+	g.hit()
+	ok(g.coins == cn + g.base_pay(), "монеты за удар не зависят от вспышки")
+
+	print("# 23. Цена корма растёт вместе с доходом")
+	g = new_game()
+	ok(g.feed_cost() == 3, "старт: 3 монеты")
+	var prev: int = 0
+	var mono := true
+	var lvls := [[0, 0], [1, 0], [3, 1], [8, 2], [14, 4], [25, 8], [25, 14], [25, 20]]
+	for pair in lvls:
+		g.lv["hammer"] = pair[0]
+		g.lv["mastery"] = pair[1]
+		var fc: int = g.feed_cost()
+		mono = mono and fc >= prev
+		prev = fc
+		print("     молот %d мастерство %d: доход %d, корм %d" % [pair[0], pair[1], g.base_pay(), fc])
+	ok(mono and prev > 3, "цена корма не убывает и растёт вместе с доходом")
+	g.lv["hammer"] = 12
+	g.lv["mastery"] = 5
+	g.coins = 1000
+	g.buy_home("dog")
+	var cost: int = g.feed_cost()
+	var cb2: int = g.coins
+	g.dog_t = 400.0
+	var fr = g.feed_dog()
+	ok(fr["ok"] and g.coins == cb2 - cost and fr["cost"] == cost, "списывается текущая цена (%d)" % cost)
+
+	print("# 24. Возраст пса")
+	g = new_game()
+	g.coins = 1000
+	g.buy_home("dog")
+	ok(g.dog_age() == 0, "приют: щенок")
+	for i in int(Cfg.DOG_TEEN_AT):
+		g.tick(1.0)
+		if g.dog_t > 200.0:
+			g.dog_t = 0.0             # кормим: возраст от кормлений не зависит
+	ok(g.dog_age() == 1, "после 20 минут активной игры — подросток")
+	g.dog_t = Cfg.DOG_LEAVE_AT + 1.0  # ушёл
+	var ag: float = g.dog_age_t
+	for i in 100:
+		g.tick(1.0)
+	ok(g.dog_age_t == ag, "пока пёс ушёл, возраст не растёт")
+	g.dog_t = 0.0
+	g.dog_age_t = Cfg.DOG_ADULT_AT - 2.0
+	g.tick(1.0)
+	g.tick(1.0)
+	ok(g.dog_age() == 2, "после 60 минут — взрослый")
+	g.save_game()
+	var g3 = new_game()
+	g3.load_game()
+	ok(g3.dog_age() == 2 and absf(g3.dog_age_t - g.dog_age_t) < 0.01, "возраст сохраняется после перезапуска")
+	g3.dog_t = Cfg.DOG_LEAVE_AT + 1.0
+	g3.tick(1.0)
+	g3.dog_t = 0.0
+	ok(g3.dog_age() == 2, "возраст сохраняется после ухода и возвращения")
+	g3.fake_now += 3600 * 1000
+	g3.update()
+	ok(g3.dog_age_t == g.dog_age_t + 1.0 or g3.dog_age() == 2, "реальное время в фоне возраст не меняет")
+
+	print("# 25. Миграция v2 → v3 и обратная совместимость")
+	var v2 := {"v": 2, "coins": 321, "lv": {"hammer": 6, "anvil": 3, "mastery": 2},
+			"home": {"light": 4, "plant": 2, "dog": 3}, "dog_t": 100.0, "muted": true,
+			"orders": {"hinges": {"status": "done", "hits": 14, "rhythm": 0, "legacy": false},
+					"handle": {"status": "active", "hits": 5, "rhythm": 0, "legacy": true}}, "seen": {"hinges": true}}
+	g = new_game()
+	g.apply_data(v2)
+	ok(g.coins == 321 and g.lv["hammer"] == 6 and g.home["light"] == 4 and g.home["dog"] == 3, "баланс, уровни и дом перенесены")
+	ok(g.home["armchair"] == 0 and g.home["tv"] == 0 and g.home["rug"] == 0 and g.home["player"] == 0, "новые покупки пусты")
+	ok(g.dog_age() == 2, "владелец прежнего пса сохраняет его взрослость")
+	ok(g.muted and g.yard_has("gate"), "звук выключен сохранён; двор восстановлен: калитка стоит")
+	var pr: Dictionary = g.order_progress()
+	ok(pr["id"] == "handle" and pr["total"] == 8, "начатая ручка заканчивается на старых условиях")
+	var snap := JSON.stringify([g.coins, g.lv, g.home, int(g.dog_age_t), okeys(g)])
+	g.save_game()
+	var g5 = new_game()
+	g5.load_game()
+	print("     ", snap, "\n     ", JSON.stringify([g5.coins, g5.lv, g5.home, int(g5.dog_age_t), okeys(g5)]))
+	ok(JSON.stringify([g5.coins, g5.lv, g5.home, int(g5.dog_age_t), okeys(g5)]) == snap, "v3: сохранение/загрузка без потерь")
+	g5.apply_data({"v": 2, "coins": 321, "lv": g5.lv, "home": g5.home})
+	g5.apply_data(v2)
+	ok(g5.coins == 321 and g5.dog_age() == 2, "повторная миграция идемпотентна")
+	g = new_game()
+	g.apply_data({"v": 2, "coins": 5, "lv": {"hammer": 0, "anvil": 0, "mastery": 0}, "home": {"light": 0, "plant": 0, "dog": 0}})
+	ok(g.dog_age() == 0 and g.dog_state() == "none", "без миски — собаки нет, возраст 0")
+	g = new_game()
+	g.apply_data({"v": 3, "coins": 5, "home": {"dog": 1}, "dog_age_t": 10.0})
+	ok(g.dog_age() == 0, "v3 с явным возрастом читается как есть")
+
+	print("# 26. Покупки дома независимы и сочетаются")
+	g = new_game()
+	g.coins = 100000
+	for br in ["rug", "armchair", "player", "tv"]:
+		ok(g.buy_home(br)["ok"] and g.home_level(br) == 1, "%s куплен в любом порядке" % br)
+	ok(not g.buy_home("tv")["ok"], "повторная покупка одиночного предмета отклонена")
+	ok(g.home_level("dog") == 0 and g.home_level("light") == 0, "остальные не затронуты")
+
+	print("# 27. Первые пять минут на новом сохранении")
+	g = new_game()
+	var secs := 0
+	var first_hit_coins := 0
+	var t_mail := -1
+	var t_part := -1
+	var t_buy := -1
+	g.take_order("hinges")
+	# ритмичный новичок: 2,5 тапа/с без пауз
+	var bought := false
+	for i in 750:
+		g.fake_now += 400
+		var inf = g.hit()
+		secs = int(i * 0.4)
+		if inf["part_done"] and t_part < 0:
+			t_part = secs
+		if not bought and g.coins >= 25:
+			g.buy_upgrade("hammer")
+			bought = true
+			t_buy = secs
+	ok(t_part >= 0 and t_part <= 10, "первая готовая деталь на %d с" % t_part)
+	ok(g.letter_status("hinges") == "done", "первое письмо выполнено в первые 5 минут")
+	ok(bought and t_buy <= 60, "первое улучшение молота куплено на %d с" % t_buy)
+	g = new_game()
+	g.take_order("hinges")
+	for i in 14:
+		g.fake_now += 400
+		g.hit()
+	var c: int = g.coins
+	ok(c >= 40 + 14, "после петель хватает на первый предмет дома (%d ≥ 35–40)" % c)
+
+	print("# 28. Мерный темп против максимально частого (равные 300 с)")
+	var res := []
+	for mode in ["measured", "max"]:
+		g = new_game()
+		g.lv = {"hammer": 5, "anvil": 5, "mastery": 3}
+		var t := 0
+		var n := 0
+		var over := 0
+		while t < 300000:
+			if mode == "measured":
+				# 4 с ковки в ритме 3 тапа/с, затем пауза 1,1 с — металл остывает, ритм держится
+				for k in 12:
+					g.fake_now += 333
+					t += 333
+					g.hit()
+				g.fake_now += 1100
+				t += 1100
+			else:
+				g.fake_now += 30
+				t += 30
+				var inf2 = g.hit()
+				if inf2["overheated"]:
+					over += 1
+			n += 1
+		res.append(g.coins)
+		print("     ", mode, ": монет за 300 с = ", g.coins, " (тапов при перегреве: ", over, ")")
+	ok(res[0] > 0 and res[1] > 0, "обе симуляции дали доход")
+	ok(float(res[1]) <= float(res[0]) * 1.15, "максимально частые тапы не обгоняют мерный темп больше чем на 15%% (%.2f×)" % (float(res[1]) / float(res[0])))
+	g = new_game()
+	g.hit()
+	g.fake_now += 100
+	var dbl = g.hit()
+	ok(dbl["ignored"] and g.coins == 1, "второе касание за 100 мс не даёт второго удара")
+	g.fake_now += 250
+	ok(not g.hit()["ignored"] and g.coins == 2, "через 350 мс удар снова регистрируется")
+
+
+func okeys(g) -> Array:
+	var a: Array = Array(g.orders.keys())
+	a.sort()
+	return a

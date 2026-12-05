@@ -84,6 +84,12 @@ func _run() -> void:
 	main.open_feed()
 	await shot("feed_window")
 	main.close_feed()
+	# письма: прокрутка, выполненные внизу
+	g.lv["mastery"] = 10
+	g.orders = {"hinges": {"status": "done", "hits": 14, "rhythm": 0, "legacy": false},
+			"shutters": {"status": "active", "hits": 5, "rhythm": 0, "legacy": false}}
+	main.set_view(SceneView.Mode.MAIL)
+	await shot("mail_list")
 	# письмо
 	main.scene.letter_id = "shutters"
 	main.set_view(SceneView.Mode.LETTER)

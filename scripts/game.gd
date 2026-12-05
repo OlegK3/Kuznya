@@ -8,9 +8,9 @@ signal order_done(id: String, reward: int)
 signal letter_unlocked(id: String)
 signal rhythm_changed(active: bool)
 signal overheat_changed(active: bool)
-signal dog_event(kind: String)      # "hungry" | "left" | "returned" | "fed" | "arrived"
+signal dog_event(kind: String)      # "hungry" | "left" | "returned" | "fed" | "arrived" | "grew"
 
-const SAVE_VERSION := 2
+const SAVE_VERSION := 3
 
 var save_path := "user://kuznya_save.json"
 var autosave := true
@@ -19,7 +19,9 @@ var fake_now := -1
 # --- сохраняемое ---
 var coins := 0
 var lv := {"hammer": 0, "anvil": 0, "mastery": 0}
-var home := {"light": 0, "plant": 0, "dog": 0}   # уровни веток дома (0 — пусто)
+var home := Cfg.HOME_DEFAULT.duplicate()   # уровни покупок дома (0 — нет)
+var dog_age_t := 0.0  # суммарные секунды активной игры с приютом (возраст пса, не сбрасывается кормлением и уходом)
+var puppy_seen := false   # щенок уже показывался в проходе калитки
 var muted := false   # звук выключен (сохраняется)
 var dog_t := 0.0      # секунд АКТИВНОЙ игры с последнего кормления (в фоне не идёт)
 var orders := {}      # id -> {"status": "active"|"done", "hits": int, "rhythm": int, "legacy": bool}
@@ -76,25 +78,27 @@ func heat_ratio() -> float:
 
 
 # ---------------------------------------------------------------- время
+## Жар измеряется в секундах непрерывной ковки: наковальня перегревается после HEAT_BASE_CAPACITY (60 с)
+## плюс бонус улучшений наковальни; «Ритм ×2» включается после RHYTHM_WINDOW_MS (20 с) серии.
 func update() -> void:
 	var t := now()
 	if heat_t < 0:
 		heat_t = t
-	# конец перегрева: наковальня остыла, новая серия разрешена
-	if overheat_until >= 0 and t >= overheat_until:
-		overheat_until = -1
-		heat = 0.0
-		heat_t = t
-		overheat_changed.emit(false)
-	# остывание: во время серии медленно, после паузы быстрее
-	if overheat_until < 0 and heat > 0.0 and t > heat_t:
-		var a := heat_t
-		var split := a
+	var dt := float(t - heat_t) / 1000.0
+	if overheat_until >= 0:
+		# перегрев: ничего не засчитывается, наковальня остывает
+		var total := float(Cfg.OVERHEAT_MS)
+		heat = float(capacity()) * clampf(float(overheat_until - t) / total, 0.0, 1.0)
+		if t >= overheat_until:
+			overheat_until = -1
+			heat = 0.0
+			overheat_changed.emit(false)
+	elif dt > 0.0:
+		# металл греется, пока удары идут подряд (пауза до HEAT_HOT_MS), и остывает в паузе — даже короткой
+		var hot := 0.0
 		if last_hit >= 0:
-			split = clampi(last_hit + Cfg.HEAT_FAST_COOL_AFTER_MS, a, t)
-		var slow := float(split - a) / 1000.0
-		var fast := float(t - split) / 1000.0
-		heat = maxf(0.0, heat - slow * Cfg.HEAT_COOL_PER_SEC - fast * Cfg.HEAT_FAST_COOL_PER_SEC)
+			hot = clampf(float(last_hit + Cfg.HEAT_HOT_MS - heat_t) / 1000.0, 0.0, dt)
+		heat = maxf(0.0, heat + hot - (dt - hot) * Cfg.HEAT_COOL_PER_SEC)
 	heat_t = t
 	# пауза дольше порога завершает серию
 	if last_hit >= 0 and t - last_hit > Cfg.RHYTHM_PAUSE_RESET_MS:
@@ -104,6 +108,15 @@ func update() -> void:
 			and t - streak_start >= Cfg.RHYTHM_WINDOW_MS:
 		rhythm = true
 		rhythm_changed.emit(true)
+	if overheat_until < 0 and heat >= float(capacity()) and streak_start >= 0:
+		_start_overheat(t)
+
+
+func _start_overheat(t: int) -> void:
+	heat = float(capacity())
+	overheat_until = t + Cfg.OVERHEAT_MS
+	_reset_series()
+	overheat_changed.emit(true)
 
 
 func _reset_series() -> void:
@@ -114,7 +127,7 @@ func _reset_series() -> void:
 		rhythm_changed.emit(false)
 
 
-## Уход со сцены кузни завершает серию (перегрев и остывание продолжают считаться по времени).
+## Уход со сцены кузни завершает серию (остывание продолжает считаться по времени).
 func end_series() -> void:
 	update()
 	_reset_series()
@@ -122,34 +135,35 @@ func end_series() -> void:
 
 # ---------------------------------------------------------------- удар
 func hit() -> Dictionary:
+	var was_over := overheat_until >= 0
 	update()
 	var t := now()
 	var info := {"gain": 0, "rhythm": false, "overheated": false, "overheat_started": false,
-			"part_done": false, "order_done": "", "reward": 0}
-	var pay := base_pay()
+			"part_done": false, "order_done": "", "reward": 0, "new_series": false, "flash": false, "bonus": 0, "ignored": false}
 	if overheat_until >= 0:
-		# перегрев: только базовая выплата, серия и нагрев не растут
-		info["gain"] = pay
+		info["overheat_started"] = not was_over
+		# перегрев: наковальня остывает, удар ничего не даёт — ни монет, ни прогресса заказа
 		info["overheated"] = true
-	else:
-		if last_hit < 0:
-			streak_start = t
-		last_hit = t
-		if not rhythm and t - streak_start >= Cfg.RHYTHM_WINDOW_MS:
-			rhythm = true
-			rhythm_changed.emit(true)
-		var mult := Cfg.RHYTHM_MULT if rhythm else 1
-		info["gain"] = pay * mult
-		info["rhythm"] = rhythm
-		heat += Cfg.HEAT_PER_HIT
-		if heat >= float(capacity()):
-			heat = float(capacity())
-			overheat_until = t + Cfg.OVERHEAT_MS
-			_reset_series()
-			info["overheat_started"] = true
-			overheat_changed.emit(true)
+		hit_done.emit(info)
+		return info
+	if last_hit >= 0 and t - last_hit < Cfg.STRIKE_MIN_INTERVAL_MS:
+		info["ignored"] = true            # молот ещё в замахе: касание не даёт второго удара
+		return info
+	if last_hit < 0:
+		streak_start = t
+		info["new_series"] = true
+	last_hit = t
+	if not rhythm and t - streak_start >= Cfg.RHYTHM_WINDOW_MS:
+		rhythm = true
+		rhythm_changed.emit(true)
+	var mult := Cfg.RHYTHM_MULT if rhythm else 1
+	info["gain"] = base_pay() * mult
+	info["rhythm"] = rhythm
 	coins += int(info["gain"])
 	_progress_order(info)
+	if heat >= float(capacity()):
+		_start_overheat(t)
+		info["overheat_started"] = true
 	if autosave:
 		save_game()
 	changed.emit()
@@ -164,20 +178,31 @@ func _progress_order(info: Dictionary) -> void:
 	var o: Dictionary = orders[id]
 	var sp := Cfg.order_spec(id, bool(o.get("legacy", false)))
 	var before: int = int(o["hits"])
+	var step := 1
+	if sp["flash"]:
+		if flash_active():
+			step = Cfg.FLASH_BOOST
+			info["flash"] = true
+		else:
+			info["flash_miss"] = true
 	if before < int(sp["total"]):
-		o["hits"] = before + 1
-		if int(o["hits"]) % int(sp["hits_each"]) == 0:
+		o["hits"] = mini(int(sp["total"]), before + step)
+		if int(o["hits"]) / int(sp["hits_each"]) > before / int(sp["hits_each"]):
 			info["part_done"] = true
+	if o.get("clean", true) and info.get("new_series", false) and before > 0:
+		o["clean"] = false
 	# удары в ритме ×2 считаются по всему заказу, в том числе после изготовления деталей
 	if info["rhythm"] and int(o.get("rhythm", 0)) < int(sp["rhythm_need"]):
 		o["rhythm"] = int(o.get("rhythm", 0)) + 1
 	if int(o["hits"]) >= int(sp["total"]) and int(o.get("rhythm", 0)) >= int(sp["rhythm_need"]) \
 			and o["status"] == "active":
 		o["status"] = "done"           # награда выдаётся ровно один раз — в момент смены статуса
-		coins += int(sp["reward"])
+		var bonus := int(sp["clean_bonus"]) if o.get("clean", true) else 0
+		coins += int(sp["reward"]) + bonus
 		info["order_done"] = id
-		info["reward"] = int(sp["reward"])
-		order_done.emit(id, int(sp["reward"]))
+		info["reward"] = int(sp["reward"]) + bonus
+		info["bonus"] = bonus
+		order_done.emit(id, int(sp["reward"]) + bonus)
 
 
 # ---------------------------------------------------------------- заказы
@@ -189,7 +214,51 @@ func active_order_id() -> String:
 
 
 func letter_available(id: String) -> bool:
-	return lv["mastery"] >= int(Cfg.letter(id)["need_mastery"])
+	var l := Cfg.letter(id)
+	if lv["mastery"] < int(l["need_mastery"]):
+		return false
+	var after := str(l.get("after", ""))
+	return after == "" or story_done(after)
+
+
+## Сколько сюжетных заказов завершено (по ним на полке появляются подарки соседей).
+func story_count() -> int:
+	var n := 0
+	for l in Cfg.LETTERS:
+		if int(l.get("story", 0)) > 0 and story_done(l["id"]):
+			n += 1
+	return n
+
+
+func mark_puppy_seen() -> void:
+	if not puppy_seen:
+		puppy_seen = true
+		_commit()
+
+
+func story_done(id: String) -> bool:
+	return orders.has(id) and orders[id]["status"] == "done"
+
+
+## Признаки двора выводятся из завершённых заказов: восстанавливаются после загрузки без повторной награды.
+func yard_has(feature: String) -> bool:
+	for l in Cfg.LETTERS:
+		if str(l.get("yard", "")) == feature:
+			return story_done(l["id"])
+	return false
+
+
+## Окно вспышки заказа «Имя мастерской» (по часам заказа: детерминировано).
+func flash_active() -> bool:
+	var id := active_order_id()
+	if id == "" or not Cfg.letter(id).get("flash", false):
+		return false
+	var o: Dictionary = orders[id]
+	var t0: int = int(o.get("t0", -1))
+	if t0 < 0:
+		return false
+	var ph := (now() - t0) % Cfg.FLASH_PERIOD_MS
+	return ph >= Cfg.FLASH_PERIOD_MS - Cfg.FLASH_LEN_MS
 
 
 ## "locked" | "new" | "active" | "done"
@@ -223,7 +292,7 @@ func take_order(id: String) -> Dictionary:
 		return {"ok": false, "reason": "already_active"}
 	if active_order_id() != "":
 		return {"ok": false, "reason": "busy"}
-	orders[id] = {"status": "active", "hits": 0, "rhythm": 0, "legacy": false}
+	orders[id] = {"status": "active", "hits": 0, "rhythm": 0, "legacy": false, "clean": true, "t0": now()}
 	seen[id] = true
 	_commit()
 	return {"ok": true}
@@ -241,7 +310,8 @@ func order_progress() -> Dictionary:
 	return {"id": id, "part": l["part"], "count": int(sp["count"]),
 			"done": mini(int(sp["count"]), hits / int(sp["hits_each"])), "hits": hits,
 			"total": int(sp["total"]), "rhythm": int(o.get("rhythm", 0)), "rhythm_need": int(sp["rhythm_need"]),
-			"reward": int(sp["reward"]), "title": l["title"], "hits_each": int(sp["hits_each"])}
+			"reward": int(sp["reward"]), "title": l["title"], "hits_each": int(sp["hits_each"]),
+			"flash": bool(sp["flash"]), "clean_bonus": int(sp["clean_bonus"]), "clean": bool(o.get("clean", true))}
 
 
 # ---------------------------------------------------------------- покупки
@@ -290,7 +360,7 @@ func buy_upgrade(kind: String) -> Dictionary:
 
 
 func home_level(branch: String) -> int:
-	return int(home[branch])
+	return int(home.get(branch, 0))
 
 
 func home_maxed(branch: String) -> bool:
@@ -320,7 +390,8 @@ func buy_home(branch: String) -> Dictionary:
 	coins -= cost
 	home[branch] = home_level(branch) + 1
 	if branch == "dog" and home[branch] == 1:
-		dog_t = 0.0                    # пёс приходит сытым
+		dog_t = 0.0                    # пёс приходит сытым (щенок)
+		puppy_seen = true
 		dog_event.emit("arrived")
 	_commit()
 	return {"ok": true}
@@ -359,7 +430,14 @@ func tick(dt: float) -> void:
 	if home_level("dog") < 1:
 		return
 	var before := dog_state()
-	dog_t += clampf(dt, 0.0, 1.0)
+	var d := clampf(dt, 0.0, 1.0)
+	dog_t += d
+	if before != "gone":                # возраст растёт, пока пёс живёт у кузнеца; кормления на него не влияют
+		var a0 := dog_age()
+		dog_age_t += d
+		if dog_age() != a0:
+			dog_event.emit("grew")
+			changed.emit()
 	var after := dog_state()
 	if after != before:
 		if after == "hungry":
@@ -369,17 +447,27 @@ func tick(dt: float) -> void:
 		changed.emit()
 
 
+func dog_age() -> int:
+	return Cfg.dog_age(dog_age_t)
+
+
+## Текущая цена корма: растёт вместе с доходом за удар.
+func feed_cost() -> int:
+	return Cfg.feed_cost(base_pay())
+
+
 func feed_dog() -> Dictionary:
 	if home_level("dog") < 1:
 		return {"ok": false, "reason": "nobowl"}
-	if coins < Cfg.DOG_FEED_COST:
-		return {"ok": false, "reason": "funds", "missing": Cfg.DOG_FEED_COST - coins}
+	var cost := feed_cost()
+	if coins < cost:
+		return {"ok": false, "reason": "funds", "missing": cost - coins}
 	var was_gone := dog_state() == "gone"
-	coins -= Cfg.DOG_FEED_COST
+	coins -= cost
 	dog_t = 0.0
 	dog_event.emit("returned" if was_gone else "fed")
 	_commit()
-	return {"ok": true, "returned": was_gone}
+	return {"ok": true, "returned": was_gone, "cost": cost}
 
 
 # ---------------------------------------------------------------- сохранение
@@ -390,8 +478,8 @@ func _commit() -> void:
 
 
 func save_game() -> void:
-	var data := {"v": SAVE_VERSION, "coins": coins, "lv": lv, "home": home, "dog_t": dog_t, "muted": muted,
-			"orders": orders, "seen": seen}
+	var data := {"v": SAVE_VERSION, "coins": coins, "lv": lv, "home": home, "dog_t": dog_t, "dog_age_t": dog_age_t, "puppy_seen": puppy_seen,
+			"muted": muted, "orders": orders, "seen": seen}
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(data))
@@ -419,7 +507,7 @@ func apply_data(parsed: Dictionary) -> void:
 	for k in lv:
 		lv[k] = clampi(int(parsed.get("lv", {}).get(k, 0)), 0, Cfg.UPGRADES[k]["levels"].size())
 	var ph: Dictionary = parsed.get("home", {})
-	home = {"light": 0, "plant": 0, "dog": 0}
+	home = Cfg.HOME_DEFAULT.duplicate()
 	if ver < 2 or ph.has("lamp") or ph.has("bowl"):
 		# v1: булевы покупки lamp/plant/bowl → первый уровень ветки без повторной оплаты
 		if bool(ph.get("lamp", false)): home["light"] = 1
@@ -433,6 +521,12 @@ func apply_data(parsed: Dictionary) -> void:
 		dog_t = 0.0
 	else:
 		dog_t = clampf(float(parsed.get("dog_t", 0.0)), 0.0, 100000.0)
+	# возраст пса: у владельцев прежнего (взрослого) пса он сохраняется взрослым
+	if parsed.has("dog_age_t"):
+		dog_age_t = clampf(float(parsed["dog_age_t"]), 0.0, 10000000.0)
+	else:
+		dog_age_t = Cfg.DOG_ADULT_AT if int(home["dog"]) >= 1 else 0.0
+	puppy_seen = bool(parsed.get("puppy_seen", false)) or int(home["dog"]) >= 1
 	muted = bool(parsed.get("muted", false))
 	orders = {}
 	var po: Dictionary = parsed.get("orders", {})
@@ -444,7 +538,8 @@ func apply_data(parsed: Dictionary) -> void:
 		var o := {"status": st, "hits": maxi(0, int(po[id].get("hits", 0))),
 				"rhythm": maxi(0, int(po[id].get("rhythm", 0))),
 				# заказ, начатый до обновления, заканчиваем на старых условиях
-				"legacy": bool(po[id].get("legacy", ver < 2 and st == "active"))}
+				"legacy": bool(po[id].get("legacy", ver < 2 and st == "active")),
+				"clean": bool(po[id].get("clean", true)), "t0": now()}
 		orders[id] = o
 	# одновременно выполняется один заказ — лишние активные закрываем как незавершённые
 	var found := false
@@ -468,8 +563,10 @@ func apply_data(parsed: Dictionary) -> void:
 func reset_all() -> void:
 	coins = 0
 	lv = {"hammer": 0, "anvil": 0, "mastery": 0}
-	home = {"light": 0, "plant": 0, "dog": 0}
+	home = Cfg.HOME_DEFAULT.duplicate()
 	dog_t = 0.0
+	dog_age_t = 0.0
+	puppy_seen = false
 	orders = {}
 	seen = {}
 	streak_start = -1

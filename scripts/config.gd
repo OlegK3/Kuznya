@@ -8,22 +8,31 @@ extends RefCounted
 const BASE_HIT := 1                      # монет за удар до улучшений
 
 # --- «Ритм ×2» ---
-const RHYTHM_WINDOW_MS := 5000           # серия тапов дольше этого времени включает ритм
+const RHYTHM_WINDOW_MS := 20000          # непрерывная серия 20 с включает ритм ×2
 const RHYTHM_PAUSE_RESET_MS := 1500      # пауза дольше сбрасывает серию
 const RHYTHM_MULT := 2
 
+# --- Темп замаха ---
+# Удар не регистрируется чаще этого интервала: молот ещё в движении. Касание = не более одного удара.
+const STRIKE_MIN_INTERVAL_MS := 330
+
 # --- Перегрев ---
-const HEAT_BASE_CAPACITY := 12           # ударов до перегрева на старте
-const HEAT_PER_HIT := 1.0                # нагрев за удар (в «ударах»)
-const HEAT_COOL_PER_SEC := 0.5           # остывание во время серии
-const HEAT_FAST_COOL_AFTER_MS := 600     # после такой паузы остывание ускоряется
-const HEAT_FAST_COOL_PER_SEC := 3.0
-const OVERHEAT_MS := 3000                # длительность перегрева (только базовая выплата)
+const HEAT_BASE_CAPACITY := 60           # секунд непрерывной ковки до перегрева (+бонус наковальни)
+const HEAT_HOT_MS := 500                 # пока между ударами не больше — металл греется; дольше — остывает
+const HEAT_COOL_PER_SEC := 3.0            # секунд жара снимается за секунду паузы
+const OVERHEAT_MS := 5000                # наковальня остывает, удары ничего не дают
 
 # --- Собака ---
 const DOG_HUNGER_AT := 300.0             # секунд активной игры без корма до голода
 const DOG_LEAVE_AT := 360.0              # ещё 60 с без еды — пёс уходит
-const DOG_FEED_COST := 3
+const DOG_FEED_COST := 3                 # пробная цена кормления на старте (минимум)
+const DOG_FEED_PAY_MULT := 3             # цена корма = доход за удар × это число: растёт вместе с доходом
+const DOG_TEEN_AT := 1200.0              # секунд активной игры с приютом до подростка (20 мин)
+const DOG_ADULT_AT := 3600.0             # ... до взрослого (60 мин)
+const FLASH_PERIOD_MS := 3600            # заказ «Имя мастерской»: вспышка раз в период
+const FLASH_LEN_MS := 1000               # ... длится столько
+const FLASH_BOOST := 3                   # прогресс за удар во время вспышки (вместо 1)
+const CLEAN_BONUS := 30                  # награда за аккуратную серию в заказе «Ручка для калитки»
 const DOG_BOWL_FULL_UNTIL := 150.0       # столько секунд миска остаётся полной
 
 # --- Мастерская: ветки улучшений ---
@@ -38,7 +47,7 @@ const UPGRADES := {
 		"levels": [{"cost": 25, "add": 1}, {"cost": 90, "add": 1}, {"cost": 250, "add": 2}, {"cost": 320, "add": 2}, {"cost": 410, "add": 2}, {"cost": 525, "add": 2}, {"cost": 670, "add": 2}, {"cost": 860, "add": 2}, {"cost": 1100, "add": 2}, {"cost": 1410, "add": 2}, {"cost": 1805, "add": 3}, {"cost": 2310, "add": 3}, {"cost": 2955, "add": 3}, {"cost": 3780, "add": 3}, {"cost": 4840, "add": 3}, {"cost": 6195, "add": 3}, {"cost": 7930, "add": 3}, {"cost": 10150, "add": 4}, {"cost": 12990, "add": 4}, {"cost": 16625, "add": 4}, {"cost": 21280, "add": 4}, {"cost": 27240, "add": 4}, {"cost": 34865, "add": 4}, {"cost": 44625, "add": 4}, {"cost": 57120, "add": 5}],
 	},
 	"anvil": {
-		"tab": "Наковальня", "title": "Наковальня", "stat": "До перегрева", "unit": "ударов",
+		"tab": "Наковальня", "title": "Наковальня", "stat": "До перегрева", "unit": "сек",
 		"tiers": [0, 5, 12, 20],
 		"tier_names": ["Наковальня на колоде", "Наковальня на ящике", "Стальная наковальня с горном", "Мастерская наковальня"],
 		"detail": "заклёпка на основании", "detail_plural": "заклёпок на основании",
@@ -88,9 +97,25 @@ static func look_text(kind: String, level: int) -> String:
 	return "Новая деталь: " + str(u["detail"]) + " (№%d)" % details(kind, level)
 
 
-# --- Дом: три ветки по 10 ступеней ---
+# --- Дом: семь покупок (торшер, полка, уголок пса — по 10 ступеней, остальные — одиночные) ---
 # looks — номер рисунка по уровню (1,4,7,10 — смена рисунка); cost, effect — цена и подпись эффекта.
 const HOME_BRANCHES := {
+	"armchair": {
+		"name": "Кресло", "item": "Кресло", "icon": "armchair",
+		"levels": [{"cost": 40, "effect": "Кузнец садится в кресло и снимает перчатки"}],
+	},
+	"tv": {
+		"name": "Телевизор", "item": "Телевизор", "icon": "television",
+		"levels": [{"cost": 60, "effect": "Тап включает экран: голубой свет ложится на стену"}],
+	},
+	"rug": {
+		"name": "Ковёр", "item": "Ковёр", "icon": "rug_home",
+		"levels": [{"cost": 45, "effect": "Пёс устраивается на мягком ковре"}],
+	},
+	"player": {
+		"name": "Проигрыватель", "item": "Проигрыватель", "icon": "record_player",
+		"levels": [{"cost": 70, "effect": "Тап запускает или останавливает короткую мелодию"}],
+	},
 	"light": {
 		"name": "Свет", "item": "Торшер", "icon": "lamp",
 		"levels": [
@@ -107,7 +132,7 @@ const HOME_BRANCHES := {
 		],
 	},
 	"plant": {
-		"name": "Зелень", "item": "Полка с растением", "icon": "plant",
+		"name": "Полка", "item": "Полка с растением", "icon": "plant",
 		"levels": [
 			{"cost": 55, "effect": "Горшок с растением на полке и в окне кузни"},
 			{"cost": 85, "effect": "У горшка выросли новые листья"},
@@ -137,7 +162,8 @@ const HOME_BRANCHES := {
 		],
 	},
 }
-const HOME_ORDER := ["light", "plant", "dog"]
+const HOME_ORDER := ["armchair", "tv", "light", "rug", "player", "plant", "dog"]
+const HOME_DEFAULT := {"armchair": 0, "tv": 0, "light": 0, "rug": 0, "player": 0, "plant": 0, "dog": 0}
 const HOME_TIERS := [1, 4, 7, 10]       # уровни, на которых меняется основной рисунок
 
 
@@ -155,22 +181,34 @@ static func home_tier(level: int) -> int:
 # legacy — условия старой версии для заказов, начатых до обновления.
 const LETTERS := [
 	{
-		"id": "hinges", "title": "Петли для ворот", "author": "Сосед",
-		"text": "Привет!\nВыкуешь две петли\nдля ворот?", "sign": "Сосед",
+		"id": "hinges", "title": "Петли для калитки", "author": "Сосед", "story": 1, "yard": "gate",
+		"text": "Привет!\nВыкуешь две петли для калитки?\nУстановлю сам, как будут готовы.", "sign": "Сосед",
 		"reward": 40, "part": "hinge", "part_name": "петля", "count": 2, "hits_each": 7, "rhythm_need": 0,
 		"need_mastery": 0, "legacy": {"count": 2, "hits_each": 5},
 	},
 	{
-		"id": "handle", "title": "Ручка для двери", "author": "Столяр",
-		"text": "Добрый вечер!\nНужна дверная ручка — простая, но крепкая.", "sign": "Столяр",
-		"reward": 90, "part": "handle", "part_name": "ручка", "count": 1, "hits_each": 12, "rhythm_need": 0,
-		"need_mastery": 1, "legacy": {"count": 1, "hits_each": 8},
+		"id": "handle", "title": "Ручка для калитки", "author": "Сосед", "story": 2, "yard": "handle", "after": "hinges",
+		"text": "Спасибо за петли — калитка ходит как по маслу!\nОсталась ручка. Если выкуешь все 12 ударов одной ровной серией, добавлю премию.", "sign": "Сосед",
+		"reward": 90, "part": "handle", "part_name": "ручка", "count": 1, "hits_each": 12, "rhythm_need": 0, "clean_bonus": true,
+		"need_mastery": 0, "legacy": {"count": 1, "hits_each": 8},
 	},
 	{
 		"id": "hooks", "title": "Крючки для полки", "author": "Соседка",
 		"text": "Здравствуй!\nПомоги с полкой: нужны три крючка.", "sign": "Соседка",
 		"reward": 160, "part": "hook", "part_name": "крючок", "count": 3, "hits_each": 8, "rhythm_need": 0,
 		"need_mastery": 2, "legacy": {"count": 3, "hits_each": 6},
+	},
+	{
+		"id": "lantern", "title": "Фонарь во дворе", "author": "Соседка", "story": 3, "yard": "lantern", "after": "handle",
+		"text": "Во дворе по вечерам темно.\nСделай кронштейн для фонаря у ящика. Работа долгая — делай короткие паузы, и металл не перегреется.", "sign": "Соседка",
+		"reward": 300, "part": "bracket", "part_name": "кронштейн", "count": 2, "hits_each": 30, "rhythm_need": 6,
+		"need_mastery": 1,
+	},
+	{
+		"id": "sign", "title": "Имя мастерской", "author": "Соседи", "story": 4, "yard": "sign", "after": "lantern",
+		"text": "Мастерская без имени — не мастерская!\nВыкуй вывеску. Когда металл вспыхнет, бей в этот момент — удар получится сильнее.", "sign": "Соседи двора",
+		"reward": 500, "part": "bar", "part_name": "вывеска", "count": 1, "hits_each": 45, "rhythm_need": 0, "flash": true,
+		"need_mastery": 2,
 	},
 	{
 		"id": "shutters", "title": "Петли для ставней", "author": "Трактирщик",
@@ -224,4 +262,19 @@ static func order_spec(id: String, legacy := false) -> Dictionary:
 		count = int(l["legacy"]["count"])
 		each = int(l["legacy"]["hits_each"])
 		rhythm = 0
-	return {"count": count, "hits_each": each, "total": count * each, "rhythm_need": rhythm, "reward": int(l["reward"])}
+	return {"count": count, "hits_each": each, "total": count * each, "rhythm_need": rhythm, "reward": int(l["reward"]),
+			"flash": bool(l.get("flash", false)), "clean_bonus": CLEAN_BONUS if bool(l.get("clean_bonus", false)) else 0}
+
+
+## Цена корма: растёт вместе с доходом за удар (не меньше пробных 3 монет).
+static func feed_cost(base_pay: int) -> int:
+	return maxi(DOG_FEED_COST, base_pay * DOG_FEED_PAY_MULT)
+
+
+## Возраст пса по суммарному времени жизни у кузнеца: 0 щенок, 1 подросток, 2 взрослый.
+static func dog_age(age_t: float) -> int:
+	if age_t >= DOG_ADULT_AT:
+		return 2
+	if age_t >= DOG_TEEN_AT:
+		return 1
+	return 0

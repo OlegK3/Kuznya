@@ -14,17 +14,22 @@ const SMITH_X := 90.0
 const ANVIL_X := 300.0
 const MAILBOX_RECT := Rect2(592, 328, 112, 144)
 
-# Уголок пса в кузне (точки опоры — низ предмета)
-const F_BED := Vector2(130, 800)
-const F_BOWL := Vector2(300, 806)
-const F_BAG := Vector2(385, 800)
-const F_TREAT := Vector2(348, 814)
-const F_DOG_BOWL_X := 222.0
-# Уголок пса в комнате
-const H_BED := Vector2(420, 768)
-const H_BOWL := Vector2(540, 772)
-const H_BAG := Vector2(300, 768)
-const H_TREAT := Vector2(500, 780)
+# Уголок пса в кузне (точки опоры — низ предмета). Калитка справа: пёс идёт слева направо к ней и обратно.
+const GATE_POS := Vector2(612, 836)
+const F_BED := Vector2(440, 812)
+const F_BOWL := Vector2(290, 816)
+const F_BAG := Vector2(196, 810)
+const F_TREAT := Vector2(352, 826)
+const F_DOG_BOWL_X := 345.0
+# Уголок пса и предметы в комнате
+const H_BED := Vector2(440, 768)
+const H_BOWL := Vector2(518, 772)
+const H_BAG := Vector2(104, 782)
+const H_TREAT := Vector2(480, 782)
+const H_RUG := Vector2(440, 772)
+const H_TV := Vector2(250, 772)
+const H_CHAIR := Vector2(334, 772)
+const H_PLAYER := Vector2(588, 772)
 
 var game: Node
 var mode: int = Mode.FORGE
@@ -47,6 +52,13 @@ var _base_xf := Transform2D()
 var _sol_cache := {}
 
 # --- собака (визуальное состояние) ---
+var tv_on := false                       # телевизор в комнате (тап)
+var player_on := false                   # проигрыватель (тап)
+var smith_in_chair := true               # кузнец сидит в кресле
+var _gate_t0 := -100.0                   # начало анимации калитки
+var _gate_hold := 0.0
+var _visit_t0 := -100.0                  # первый приход щенка в проходе
+var _visit_wait := 0.0
 var dog_mode := "away"                   # away | bed | to_bowl | at_bowl | to_bed | leaving | coming
 var dog_x := -200.0
 var dog_wait := 0.0
@@ -110,11 +122,26 @@ func units_rect(r: Rect2) -> Rect2:
 
 # ------------------------------------------------------------------ события
 func on_hit(info: Dictionary) -> void:
+	## Один тап — один удар: анимация перезапускается, а контакт (искры, тряска, звук) наступает в кадре strike.
 	_anim_start = Time.get_ticks_msec()
+	_contacts.append({"at": _anim_start + WIND_MS, "info": info})
+
+
+func _run_contacts() -> void:
+	var now := Time.get_ticks_msec()
+	var rest: Array = []
+	for c in _contacts:
+		if now >= int(c["at"]):
+			_do_contact(c["info"])
+		else:
+			rest.append(c)
+	_contacts = rest
+
+
+func _do_contact(info: Dictionary) -> void:
+	_contact_ms = Time.get_ticks_msec()
 	var T := strike_point()
 	var n := 14 if info.get("rhythm", false) else 9
-	if info.get("overheated", false):
-		n = 4
 	for i in n:
 		var ang := randf_range(-PI * 0.95, -PI * 0.05)
 		var sp := randf_range(120.0, 340.0)
@@ -123,6 +150,7 @@ func on_hit(info: Dictionary) -> void:
 	if info.get("overheat_started", false):
 		for i in 8:
 			_steam.append({"p": Vector2(T.x + randf_range(-40, 40), T.y - 30), "age": -randf() * 0.4})
+	contact.emit(info)
 
 
 func bark() -> bool:
@@ -220,6 +248,7 @@ func _process(d: float) -> void:
 		p["v"].y += 1000.0 * dt
 		p["p"] += p["v"] * dt
 	_particles = _particles.filter(func(p): return p["age"] < p["life"])
+	_run_contacts()
 	for s in _steam:
 		s["age"] += dt
 	_steam = _steam.filter(func(s): return s["age"] < 1.2)
@@ -227,6 +256,7 @@ func _process(d: float) -> void:
 		_disp_heat = lerpf(_disp_heat, game.heat_ratio(), clampf(dt * 14.0, 0.0, 1.0))
 		_sync_dog(false)
 		_move_dog(dt)
+		_update_visit()
 	queue_redraw()
 
 
@@ -282,12 +312,13 @@ func _sync_dog(first: bool) -> void:
 			if _was_gone or dog_mode == "away" or dog_mode == "leaving":
 				if dog_mode != "coming":
 					dog_mode = "coming"
-					dog_x = -150.0
+					dog_x = _gate_x()
+					gate_open_for(3.2)
 			elif dog_mode == "to_bowl" or dog_mode == "at_bowl":
 				# покормили: пёс ест у миски, затем идёт на лежанку
 				if dog_mode == "to_bowl" or dog_wait <= 0.0:
 					dog_mode = "at_bowl"
-					dog_wait = 1.6
+					dog_wait = 1.8
 			_was_gone = false
 		"hungry":
 			if dog_mode in ["bed", "to_bed", "coming"]:
@@ -295,6 +326,7 @@ func _sync_dog(first: bool) -> void:
 		"gone":
 			if dog_mode != "away" and dog_mode != "leaving":
 				dog_mode = "leaving"
+				gate_open_for(3.2)
 			_was_gone = true
 
 
@@ -310,7 +342,7 @@ func _move_dog(dt: float) -> void:
 			dog_x = move_toward(dog_x, F_DOG_BOWL_X, v)
 			if absf(dog_x - F_DOG_BOWL_X) < 1.0:
 				dog_mode = "at_bowl"
-				dog_wait = 1.6
+				dog_wait = 1.8
 		"at_bowl":
 			if game.dog_state() == "fed":
 				dog_wait -= dt
@@ -321,8 +353,10 @@ func _move_dog(dt: float) -> void:
 			if absf(dog_x - F_BED.x) < 1.0:
 				dog_mode = "bed"
 		"leaving":
-			dog_x = move_toward(dog_x, -170.0, v)
-			if dog_x <= -169.0:
+			# уходит через калитку
+			var gx := GATE_POS.x if game.yard_has("gate") else 900.0
+			dog_x = move_toward(dog_x, gx + 30.0, v)
+			if dog_x >= gx + 29.0:
 				dog_mode = "away"
 
 
@@ -336,6 +370,26 @@ func _bed_feet_offset(tier: int) -> float:
 	return [10.0, 14.0, 22.0, 38.0][clampi(tier, 1, 4) - 1]
 
 
+func dog_age() -> int:
+	return game.dog_age() if game else 0
+
+
+## Ест ли пёс сейчас (в кадре eat миска нарисована самим кадром, отдельную прячем).
+func dog_eating() -> bool:
+	if game == null or not dog_visible() or game.dog_state() != "fed":
+		return false
+	if mode == Mode.HOME:
+		return game.dog_t < 1.8
+	return mode != Mode.HOME and dog_mode == "at_bowl"
+
+
+func _home_dog_spot() -> Vector2:
+	var tier := Cfg.home_tier(game.home_level("dog"))
+	if game.home_level("rug") >= 1 and tier < 3:          # лежанки ещё нет — пёс выбирает ковёр
+		return Vector2(H_RUG.x, H_RUG.y - 4.0)
+	return Vector2(H_BED.x, H_BED.y - _bed_feet_offset(tier))
+
+
 ## Состояние для рисования: {pose, flip, pos(опора), key}
 func _dog_draw() -> Dictionary:
 	var lvl: int = game.home_level("dog")
@@ -344,48 +398,61 @@ func _dog_draw() -> Dictionary:
 	var flip := false
 	var pos := Vector2(dog_x, F_BED.y)
 	var barking := (_t - _bark_t) < 0.7
+	var wag := "wag1" if int(_t * 3.0) % 2 == 0 else "wag2"
+	var walk := "walk1" if int(_t * 6.0) % 2 == 0 else "walk2"
 	if mode == Mode.HOME:
-		pos = Vector2(H_BED.x, H_BED.y - _bed_feet_offset(tier))
-		pose = "hungry" if game.dog_state() == "hungry" else "idle"
-		if barking:
+		var hungry: bool = game.dog_state() == "hungry"
+		if hungry:
+			pos = Vector2(H_BOWL.x + 58.0, H_BOWL.y)
+			pose = "hungry"
+		elif dog_eating():
+			pos = H_BOWL
+			pose = "eat"
+			flip = false
+		else:
+			pos = _home_dog_spot()
+			pose = "sleep" if fmod(_t, 16.0) > 6.0 else wag
+		if barking and not hungry:
 			pose = "bark" if int((_t - _bark_t) * 7.0) % 2 == 0 else "idle"
-		return {"pose": pose, "flip": false, "pos": pos}
+		return {"pose": pose, "flip": flip, "pos": pos}
 	match dog_mode:
 		"bed":
 			pos = Vector2(F_BED.x, F_BED.y - _bed_feet_offset(tier))
-			pose = "idle"
+			pose = "sleep" if fmod(_t, 16.0) > 6.0 else wag
 		"to_bowl", "coming":
 			pos = Vector2(dog_x, F_BED.y + 4.0 - absf(sin(_t * 10.0)) * 3.0)
-			pose = "leave"
-			flip = true
+			pose = walk
 		"at_bowl":
-			pos = Vector2(F_DOG_BOWL_X, F_BED.y + 4.0)
-			pose = "hungry" if game.dog_state() == "hungry" else "idle"
-			flip = true
+			if dog_eating():
+				pos = F_BOWL
+				pose = "eat"
+			else:
+				pos = Vector2(F_DOG_BOWL_X, F_BED.y + 4.0)
+				pose = "hungry" if game.dog_state() == "hungry" else "idle"
 		"to_bed":
 			pos = Vector2(dog_x, F_BED.y + 4.0 - absf(sin(_t * 10.0)) * 3.0)
-			pose = "leave"
-			flip = false
+			pose = walk
+			flip = true
 		"leaving":
 			pos = Vector2(dog_x, F_BED.y + 4.0 - absf(sin(_t * 10.0)) * 3.0)
-			pose = "leave"
-			flip = false
-	if barking and dog_mode in ["bed", "at_bowl"]:
+			pose = walk
+			flip = true
+	if barking and dog_mode in ["bed", "at_bowl"] and pose != "eat":
 		var ph := int((_t - _bark_t) * 7.0) % 2
 		pose = "bark" if ph == 0 else "idle"
-		pos.y -= 8.0 if ph == 0 else 0.0
-	elif dog_mode in ["bed", "at_bowl"] and pose == "idle":
-		# вилять хвостом: чередуем кадры «стоит» и «поза внимания» не нужно — лёгкое покачивание
-		pos.y += 0.0
+		pos.y -= 4.0 if ph == 0 else 0.0
 	return {"pose": pose, "flip": flip, "pos": pos}
+
+
+func _dog_key(d: Dictionary) -> String:
+	return "dg%d_%s%s" % [dog_age(), d["pose"], "_r" if d["flip"] else ""]
 
 
 func dog_rect_art() -> Rect2:
 	if not dog_visible():
 		return Rect2()
 	var d := _dog_draw()
-	var key := "dog_%s%s" % [d["pose"], "_r" if d["flip"] else ""]
-	var m: Dictionary = ArtMeta.M[key]
+	var m: Dictionary = ArtMeta.M[_dog_key(d)]
 	var a: Vector2 = m["anchor"]
 	var sz: Vector2 = m["size"]
 	return Rect2(d["pos"] - a, sz)
@@ -411,11 +478,12 @@ func _draw_dog() -> void:
 	if not dog_visible():
 		return
 	var d := _dog_draw()
-	var key := "dog_%s%s" % [d["pose"], "_r" if d["flip"] else ""]
+	var key := _dog_key(d)
 	var a: Vector2 = ArtMeta.M[key]["anchor"]
 	var p: Vector2 = d["pos"]
-	# тень по опоре — один рост пса во всех позах
-	rc(p.x - 50, p.y - 4, 100, 6, Color(0, 0, 0, 0.22))
+	if d["pose"] != "eat":
+		var w: float = float(ArtMeta.M[key]["size"].x)
+		rc(p.x - w * 0.4, p.y - 4, w * 0.8, 6, Color(0, 0, 0, 0.22))
 	spr_a(key, a, p)
 
 
@@ -447,7 +515,8 @@ func _draw_dog_corner(bed: Vector2, bowl: Vector2, bag: Vector2, treat: Vector2,
 		rc(bed.x + 8, top + 26, 48, 4, Color("#35574a", alpha))
 	var bowl_m := Color(1, 1, 1, alpha)
 	var bn := "bowl_full" if bowl_is_full else "bowl_empty"
-	spr_a(bn, ArtMeta.M[bn]["anchor"], bowl, bowl_m)
+	if alpha < 0.99 or not dog_eating():
+		spr_a(bn, ArtMeta.M[bn]["anchor"], bowl, bowl_m)
 	if level >= 2:
 		spr_a("food_bag", ArtMeta.M["food_bag"]["anchor"], bag, m)
 	if level >= 6:
@@ -458,12 +527,66 @@ func _draw_dog_corner(bed: Vector2, bowl: Vector2, bag: Vector2, treat: Vector2,
 
 
 # ================================================================== ОБЪЕКТЫ: молот, наковальня, кузнец
-func _smith_origin(tier: int) -> Vector2:
-	return Vector2(SMITH_X, BASE_Y - float(ArtMeta.M["smith_t%d" % tier]["size"].y))
+const SMITH_OX := -75.0                  # левый край холста кадров кузнеца (мир)
+const WIND_MS := 50                      # длительность кадров анимации
+const STRIKE_MS := 130
+const REBOUND_MS := 220
+const POSE_PSI := {"idle": 95.0, "wind": -105.0, "rebound": -25.0}   # куда смотрит боёк от хвата, градусы
+signal contact(info: Dictionary)
+var _contacts: Array = []                # отложенные контакты: {at, info}
+var _contact_ms := -10000
+
+
+func _smith_origin(_tier: int) -> Vector2:
+	return Vector2(SMITH_OX, BASE_Y - float(ArtMeta.M["smithf_t1_idle"]["feet"]))
+
+
+func smith_grip(st: int, pose: String) -> Vector2:
+	return _smith_origin(st) + Vector2(ArtMeta.M["smithf_t%d_%s" % [st, pose]]["grip"])
+
+
+## Решение удара: x наковальни подбирается так, чтобы боёк молота встал на её рабочую точку
+## при хвате кулака в кадре strike.
+func _solve(st: int, ht: int, at: int) -> Dictionary:
+	var key := "%d_%d_%d" % [st, ht, at]
+	if _sol_cache.has(key):
+		return _sol_cache[key]
+	var hm: Dictionary = ArtMeta.M["hammer_t%d" % ht]
+	var am: Dictionary = ArtMeta.M["anvil_t%d" % at]
+	var hand := smith_grip(st, "strike")
+	var gl: float = (Vector2(hm["face"]) - Vector2(hm["grip"])).length()
+	var slide := 0.0
+	var gdelta := Vector2.ZERO
+	var wy: float = BASE_Y - float(am["size"].y) + float(am["work"].y)
+	var dy := wy - hand.y
+	if dy > gl - 0.5:
+		# кулак ниже обычного хвата не опустить: сдвигаем хват к торцу рукояти
+		var u := (Vector2(hm["grip"]) - Vector2(hm["butt"])).normalized()
+		var lo := 0.0
+		var hi := (Vector2(hm["grip"]) - Vector2(hm["butt"])).length() * 0.9
+		for i in 24:
+			var mid := (lo + hi) * 0.5
+			if (Vector2(hm["face"]) - (Vector2(hm["grip"]) - u * mid)).length() < dy + 0.5:
+				lo = mid
+			else:
+				hi = mid
+		slide = hi
+		gdelta = -u * slide
+		gl = (Vector2(hm["face"]) - (Vector2(hm["grip"]) + gdelta)).length()
+	var dx := sqrt(maxf(0.0, gl * gl - dy * dy))
+	var wx := hand.x + dx
+	var tp := Vector2(wx, wy)
+	var psi := (tp - hand).angle()
+	var res := {"hand": hand, "T": tp, "anvil_x": wx - float(am["work"].x), "psi": psi, "gl": gl, "dy": dy, "gdelta": gdelta,
+			"err": (hand + Vector2.from_angle(psi) * gl - tp).length() + maxf(0.0, dy - gl)}
+	_sol_cache[key] = res
+	return res
 
 
 func _anvil_origin(tier: int) -> Vector2:
-	return Vector2(ANVIL_X, BASE_Y - float(ArtMeta.M["anvil_t%d" % tier]["size"].y))
+	var e := _equip_tiers()
+	var sol := _solve(e[0], e[1], tier)
+	return Vector2(float(sol["anvil_x"]), BASE_Y - float(ArtMeta.M["anvil_t%d" % tier]["size"].y))
 
 
 func _equip_tiers() -> Array:
@@ -474,70 +597,36 @@ func _equip_tiers() -> Array:
 ## Рабочая точка наковальни в мире.
 func strike_point() -> Vector2:
 	var e := _equip_tiers()
-	return _anvil_origin(e[2]) + Vector2(ArtMeta.M["anvil_t%d" % e[2]]["work"])
-
-
-## Решение позы удара: пересечение окружностей «длина руки» и «длина молота от хвата до бойка».
-func _solve(st: int, ht: int, at: int) -> Dictionary:
-	var key := "%d_%d_%d" % [st, ht, at]
-	if _sol_cache.has(key):
-		return _sol_cache[key]
-	var sm: Dictionary = ArtMeta.M["smith_t%d" % st]
-	var hm: Dictionary = ArtMeta.M["hammer_t%d" % ht]
-	var am: Dictionary = ArtMeta.M["anvil_t%d" % at]
-	var P: Vector2 = _smith_origin(st) + Vector2(sm["pivot"])
-	var Tp: Vector2 = _anvil_origin(at) + Vector2(am["work"])
-	var hv: Vector2 = Vector2(hm["face"]) - Vector2(hm["grip"])
-	var hl := hv.length()
-	var nat := hv.angle()
-	var r1: float = sm["arm_len"]
-	var d := Tp - P
-	var dist := d.length()
-	var hand: Vector2
-	if dist >= r1 + hl - 0.5:
-		hand = P + d.normalized() * r1
-	else:
-		var a := (r1 * r1 - hl * hl + dist * dist) / (2.0 * dist)
-		var h := sqrt(maxf(0.0, r1 * r1 - a * a))
-		var base := P + d / dist * a
-		var perp := Vector2(-d.y, d.x) / dist
-		var c1 := base + perp * h
-		var c2 := base - perp * h
-		hand = c1 if c1.y < c2.y else c2
-	var res := {"P": P, "T": Tp, "hand": hand, "theta": (hand - P).angle(), "rho": (Tp - hand).angle() - nat,
-			"err": (hand + Vector2.from_angle((Tp - hand).angle()) * hl - Tp).length()}
-	_sol_cache[key] = res
-	return res
+	return Vector2(_solve(e[0], e[1], e[2])["T"])
 
 
 var pose_override := ""                  # только для снимков и тестов
 
 
-func pose_name() -> String:
-	if pose_override != "":
-		return pose_override
-	var a := Time.get_ticks_msec() - _anim_start
-	if a < 45:
+func anim_age() -> int:
+	return Time.get_ticks_msec() - _anim_start
+
+
+func pose_at(a: int) -> String:
+	if a < WIND_MS:
 		return "wind"
-	if a < 120:
+	if a < STRIKE_MS:
 		return "strike"
-	if a < 210:
+	if a < REBOUND_MS:
 		return "rebound"
 	return "idle"
 
 
-func _pose_angles(sol: Dictionary, pose: String) -> Vector2:
-	var th: float = sol["theta"]
-	var rho: float = sol["rho"]
-	match pose:
-		"strike":
-			return Vector2(th, rho)
-		"wind":
-			return Vector2(th - deg_to_rad(85.0), rho - deg_to_rad(95.0))
-		"rebound":
-			return Vector2(th - deg_to_rad(28.0), rho - deg_to_rad(36.0))
-		_:
-			return Vector2(th - deg_to_rad(45.0), rho - deg_to_rad(52.0))
+func pose_name() -> String:
+	if pose_override != "":
+		return pose_override
+	return pose_at(anim_age())
+
+
+func hammer_psi(sol: Dictionary, pose: String) -> float:
+	if pose == "strike":
+		return float(sol["psi"])
+	return deg_to_rad(float(POSE_PSI[pose]))
 
 
 # --- накопительные детали ---
@@ -564,14 +653,14 @@ func _hammer_details(tier: int, level: int, butt: Vector2) -> void:
 		draw_circle(butt, 2.0, Color("#fff0a8"))
 
 
-func _draw_hammer(grip_pos: Vector2, rot: float, level: int, f: float, tint := Color.WHITE) -> void:
+func _draw_hammer(grip_pos: Vector2, rot: float, level: int, f: float, tint := Color.WHITE, gdelta := Vector2.ZERO) -> void:
 	var tier := Cfg.tier("hammer", level)
 	var m: Dictionary = ArtMeta.M["hammer_t%d" % tier]
 	var tex := "hammer_big_t%d" % tier if f > 1.01 else "hammer_t%d" % tier
 	_xf(grip_pos, rot, 1.0)
-	draw_texture(T(tex), -Vector2(m["grip"]) * f, tint)
+	draw_texture(T(tex), -(Vector2(m["grip"]) + gdelta) * f, tint)
 	_xf(grip_pos, rot, f)
-	_hammer_details(tier, level, Vector2(m["butt"]) - Vector2(m["grip"]))
+	_hammer_details(tier, level, Vector2(m["butt"]) - Vector2(m["grip"]) - gdelta)
 	_xf_base()
 
 
@@ -635,6 +724,252 @@ func _smith_details(o: Vector2, level: int, tier: int) -> void:
 			rc(o.x + hip.x + 4 + j * 9, o.y + 262, 5, 4, Color("#ffd266"))
 
 
+# ================================================================== ДВОР: калитка, фонарь, вывеска
+const LANTERN_POS := Vector2(628, 148)
+const SIGN_POS := Vector2(255, 46)
+const FONT5 := {
+	"К": ["10010", "10100", "11000", "11000", "10100", "10010", "10001"],
+	"У": ["10001", "10001", "01010", "00100", "00100", "01000", "10000"],
+	"З": ["01110", "10001", "00001", "00110", "00001", "10001", "01110"],
+	"Н": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+	"Я": ["01111", "10001", "10001", "01111", "00101", "01001", "10001"],
+}
+
+
+func _gate_x() -> float:
+	return GATE_POS.x if game.yard_has("gate") else 820.0
+
+
+func gate_open_for(hold: float) -> void:
+	_gate_t0 = _t
+	_gate_hold = hold
+
+
+func gate_state() -> String:
+	var d := _t - _gate_t0
+	if d < 0.0 or d > 0.5 + _gate_hold:
+		return "closed"
+	if d < 0.25 or d > 0.25 + _gate_hold:
+		return "ajar"
+	return "open"
+
+
+func gate_tap() -> void:
+	## Тап: закрыта → приоткрыта → открыта → (через паузу) обратно.
+	gate_open_for(1.8)
+
+
+func gate_rect_art() -> Rect2:
+	if not game.yard_has("gate"):
+		return Rect2()
+	var m: Dictionary = ArtMeta.M["gate_closed"]
+	var b: Array = m["box"]
+	var o: Vector2 = GATE_POS - Vector2(m["anchor"].x, float(b[3]))
+	return Rect2(o.x + float(b[0]), o.y + float(b[1]), float(b[2]) - float(b[0]), float(b[3]) - float(b[1]))
+
+
+func _gate_origin() -> Vector2:
+	var m: Dictionary = ArtMeta.M["gate_closed"]
+	return GATE_POS - Vector2(m["anchor"])
+
+
+func _draw_gate() -> void:
+	if not game.yard_has("gate"):
+		return
+	var st := gate_state()
+	var o := _gate_origin()
+	draw_texture(T("gate_" + st), o)
+	if st == "closed" and game.yard_has("handle"):
+		# ручка, выкованная по заказу: на правой створке у засова
+		var hx := o.x + 112.0
+		var hy := o.y + 150.0
+		rc(hx - 1, hy - 7, 8, 3, Color("#1a120c"))
+		rc(hx - 1, hy + 11, 8, 3, Color("#1a120c"))
+		rc(hx + 5, hy - 7, 3, 21, Color("#1a120c"))
+		rc(hx, hy - 6, 6, 2, Color("#c9b37a"))
+		rc(hx, hy + 12, 6, 2, Color("#c9b37a"))
+		rc(hx + 5, hy - 6, 2, 19, Color("#e8d08a"))
+	# первый приход щенка в проходе
+	if _visit_t0 > -50.0:
+		var vt := _t - _visit_t0
+		if vt > 0.3 and vt < 4.6:
+			var pose := "wag1" if int(_t * 3.0) % 2 == 0 else "wag2"
+			var key := "dg0_" + pose
+			spr_a(key, ArtMeta.M[key]["anchor"], Vector2(GATE_POS.x + 4.0, GATE_POS.y - 8.0))
+
+
+func _update_visit() -> void:
+	## Щенок впервые показывается в проходе, когда калитка стала видимой; запоминаем, что показали.
+	if mode != Mode.FORGE or game == null or not game.yard_has("gate") or game.puppy_seen:
+		return
+	if _visit_t0 < -50.0:
+		_visit_wait += get_process_delta_time()
+		if _visit_wait > 1.0:
+			_visit_t0 = _t
+			gate_open_for(4.6)
+	elif _t - _visit_t0 > 4.8:
+		game.mark_puppy_seen()
+
+
+func _draw_lantern() -> void:
+	var lit: bool = game.yard_has("lantern")
+	var col := Color.WHITE if lit else Color(0.38, 0.40, 0.55)
+	spr("courtyard_lantern", LANTERN_POS.x, LANTERN_POS.y, col)
+	if lit:
+		var fl := 0.9 + 0.1 * sin(_t * 7.0)
+		glow(LANTERN_POS.x + 52, LANTERN_POS.y + 70, 60, 50, Color(1.0, 0.7, 0.25, 0.20 * fl), 5)
+		glow(LANTERN_POS.x + 52, LANTERN_POS.y + 130, 100, 80, Color(1.0, 0.7, 0.25, 0.07), 4)
+
+
+func _draw_sign() -> void:
+	if not game.yard_has("sign"):
+		return
+	spr("forge_sign", SIGN_POS.x, SIGN_POS.y)
+	# слово «Кузня» поверх основы: пиксельные буквы 5×7
+	var cell := 3.0
+	var word := "КУЗНЯ"
+	var w := (word.length() * 6 - 1) * cell
+	var x0 := SIGN_POS.x + 66.5 - w * 0.5
+	var y0 := SIGN_POS.y + 46.0
+	for pass_i in 2:
+		for li in word.length():
+			var rows: Array = FONT5[word[li]]
+			for r in 7:
+				for c in 5:
+					if rows[r][c] == "1":
+						var px := x0 + (li * 6 + c) * cell
+						var py := y0 + r * cell
+						if pass_i == 0:
+							rc(px - 1, py - 1, cell + 2, cell + 2, Color("#1a1208"))
+						else:
+							rc(px, py, cell, cell, Color("#ffd266") if r < 3 else Color("#f0a838"))
+	glow(SIGN_POS.x + 66, SIGN_POS.y + 62, 80, 36, Color(1.0, 0.75, 0.3, 0.05), 3)
+
+
+# ================================================================== ДОМ: новые предметы
+func _draw_rug(alpha: float) -> void:
+	spr_a("rug_home", ArtMeta.M["rug_home"]["anchor"], H_RUG + Vector2(0, 10), Color(1, 1, 1, alpha))
+
+
+func _tv_screen_rect() -> Rect2:
+	var sz: Vector2 = ArtMeta.M["television"]["size"]
+	var o: Vector2 = H_TV - Vector2(ArtMeta.M["television"]["anchor"])
+	return Rect2(o.x + sz.x * 0.17, o.y + sz.y * 0.26, sz.x * 0.52, sz.y * 0.28)
+
+
+func _draw_tv(alpha: float) -> void:
+	var col := Color(1, 1, 1, alpha)
+	spr_a("television", ArtMeta.M["television"]["anchor"], H_TV, col)
+	if tv_on and alpha > 0.99:
+		var r := _tv_screen_rect()
+		var ph := int(_t * 6.0) % 3
+		rc(r.position.x, r.position.y, r.size.x, r.size.y, [Color("#7fd8ff"), Color("#9ce6ff"), Color("#62c4f0")][ph])
+		for i in 4:
+			rc(r.position.x, r.position.y + float((i * 7 + int(_t * 20.0)) % int(r.size.y)), r.size.x, 2, Color(1, 1, 1, 0.35))
+	if not game.home_level("armchair") >= 1 and tv_on and alpha > 0.99:
+		_draw_smith_standing(H_TV.x - 62.0)
+
+
+func _draw_tv_fx() -> void:
+	if not tv_on:
+		return
+	var fl := 0.9 + 0.1 * sin(_t * 9.0)
+	glow(H_TV.x, 690.0, 150, 110, Color(0.45, 0.8, 1.0, 0.13 * fl), 5)
+	glow(H_TV.x, 600.0, 110, 150, Color(0.45, 0.8, 1.0, 0.05), 4)
+
+
+func _smith_tier() -> int:
+	return Cfg.tier("mastery", game.lv["mastery"])
+
+
+func _draw_smith_standing(x: float) -> void:
+	var t := _smith_tier()
+	draw_set_transform_matrix(_base_xf * Transform2D(0.0, Vector2(0.30, 0.30), 0.0, Vector2(x, 772.0)))
+	draw_texture(T("smith_t%d_idle" % t), Vector2(-256.0, -461.0))
+	_xf_base()
+
+
+func _draw_armchair(alpha: float) -> void:
+	var col := Color(1, 1, 1, alpha)
+	var m: Dictionary = ArtMeta.M["armchair"]
+	var sz: Vector2 = m["size"]
+	var o: Vector2 = H_CHAIR - Vector2(m["anchor"])
+	spr_a("armchair", m["anchor"], H_CHAIR, col)
+	if alpha < 0.99 or not smith_in_chair:
+		return
+	# кузнец сидит: торс из кадра idle, нижняя часть кресла поверх «обрезает» ноги
+	var t := _smith_tier()
+	var sc := 0.30
+	var seat_y := o.y + sz.y * 0.50
+	var cut := 300.0                                     # строка кадра на уровне пояса
+	draw_set_transform_matrix(_base_xf * Transform2D(0.0, Vector2(sc, sc), 0.0, Vector2(H_CHAIR.x + 4.0, seat_y)))
+	draw_texture_rect_region(T("smith_t%d_idle" % t), Rect2(-256.0, -cut, 512.0, cut), Rect2(0, 0, 512.0, cut))
+	_xf_base()
+	draw_texture_rect_region(T("armchair"), Rect2(o.x, o.y + sz.y * 0.50, sz.x, sz.y * 0.50), Rect2(0, sz.y * 0.50, sz.x, sz.y * 0.50))
+	# перчатки на подлокотнике
+	var gx := o.x + sz.x * 0.80
+	var gy := o.y + sz.y * 0.47
+	rc(gx - 1, gy - 1, 14, 8, Color("#1a120c"))
+	rc(gx, gy, 12, 6, Color("#8a5a30"))
+	rc(gx + 1, gy, 4, 2, Color("#b98350"))
+	rc(gx + 12, gy + 2, 10, 5, Color("#1a120c"))
+	rc(gx + 12, gy + 3, 8, 4, Color("#7a4e28"))
+	# чтение письма при включённом торшере
+	if game.home_level("light") >= 1:
+		var px := H_CHAIR.x - 12.0
+		var py := seat_y - 30.0
+		rc(px - 1, py - 1, 22, 24, Color("#1a120c"))
+		rc(px, py, 20, 22, Color("#f4ead0"))
+		for i in 4:
+			rc(px + 3, py + 4 + i * 4, 14 - (i % 2) * 4, 1, Color("#8a7a5a"))
+		rc(px + 14, py + 16, 4, 4, Color("#c8442e"))
+
+
+func _draw_player(alpha: float) -> void:
+	var m: Dictionary = ArtMeta.M["record_player"]
+	spr_a("record_player", m["anchor"], H_PLAYER, Color(1, 1, 1, alpha))
+	if player_on and alpha > 0.99:
+		var sz: Vector2 = m["size"]
+		var o: Vector2 = H_PLAYER - Vector2(m["anchor"])
+		var c := Vector2(o.x + sz.x * 0.45, o.y + sz.y * 0.36)
+		var a := _t * 6.0
+		draw_line(c, c + Vector2(cos(a), sin(a) * 0.35) * 14.0, Color("#ffd8b0"), 2.0)
+		for i in 3:
+			var ph := fmod(_t * 0.7 + i * 0.33, 1.0)
+			var nx := c.x + 14.0 + ph * 40.0 + sin(ph * 9.0 + i) * 5.0
+			var ny := c.y - 22.0 - ph * 70.0
+			var al := 1.0 - ph
+			rc(nx, ny, 6, 6, Color(1.0, 0.85, 0.4, al))
+			rc(nx + 4, ny - 8, 2, 9, Color(1.0, 0.85, 0.4, al))
+
+
+func _draw_gifts(base: Vector2, count: int) -> void:
+	## Подарки от соседей на полке: по одному за каждый сюжетный заказ.
+	var xs := [base.x + 54.0, base.x + 22.0, base.x - 10.0, base.x - 42.0]
+	var y := base.y - 62.0
+	for i in mini(count, 4):
+		var x: float = xs[i]
+		match i:
+			0:    # банка варенья
+				rc(x - 1, y - 15, 14, 17, Color("#1a120c"))
+				rc(x, y - 14, 12, 15, Color("#b8283a"))
+				rc(x, y - 18, 12, 4, Color("#e8d8b0"))
+				rc(x + 2, y - 12, 3, 8, Color("#e86a7a"))
+			1:    # кружка
+				rc(x - 1, y - 13, 15, 15, Color("#1a120c"))
+				rc(x, y - 12, 12, 13, Color("#e8d0a0"))
+				rc(x + 11, y - 9, 4, 7, Color("#e8d0a0"))
+			2:    # свёрток
+				rc(x - 1, y - 15, 17, 17, Color("#1a120c"))
+				rc(x, y - 14, 15, 15, Color("#7a9ad0"))
+				rc(x + 6, y - 14, 3, 15, Color("#f4ead0"))
+				rc(x, y - 8, 15, 3, Color("#f4ead0"))
+			3:    # книга
+				rc(x - 1, y - 17, 16, 19, Color("#1a120c"))
+				rc(x, y - 16, 14, 17, Color("#3a8a5a"))
+				rc(x + 2, y - 12, 8, 2, Color("#ffd266"))
+
+
 # ================================================================== КУЗНЯ
 func _draw_forge(live: bool) -> void:
 	var v := vis()
@@ -659,6 +994,8 @@ func _draw_forge(live: bool) -> void:
 	if lamp_on:
 		glow(484, 112, 120 + light_lv * 8, 90 + light_lv * 6, Color(1.0, 0.62, 0.2, 0.12 + 0.012 * light_lv))
 	spr("drainpipe", 652, 224)
+	_draw_lantern()
+	_draw_sign()
 	tile("floor_tile", Rect2(v.position.x, FLOOR_Y, v.size.x, v.end.y - FLOOR_Y))
 	rc(v.position.x, FLOOR_Y, v.size.x, 8, Color("#262648"))
 	spr("garage_back", 108, 276)
@@ -688,22 +1025,25 @@ func _draw_forge(live: bool) -> void:
 	var over: bool = game.is_overheated()
 	var so := _smith_origin(e[0])
 	var bump := 4.0 if pose == "strike" else 0.0
-	draw_texture(T("smith_body_t%d" % e[0]), so)
-	_smith_details(so, game.lv["mastery"], e[0])
-	var sm: Dictionary = ArtMeta.M["smith_t%d" % e[0]]
 	var sol := _solve(e[0], e[1], e[2])
-	var ang := _pose_angles(sol, pose)
-	var P: Vector2 = sol["P"]
-	var hand := P + Vector2.from_angle(ang.x) * float(sm["arm_len"])
-	var hmod := Color(1, 1, 1)
-	_draw_hammer(hand, ang.y, game.lv["hammer"], 1.0, hmod)
-	# рука поверх молота: кулак закрывает хват
-	_xf(P, ang.x - deg_to_rad(float(sm["rest_angle"])))
-	draw_texture(T("smith_arm_t%d" % e[0]), Vector2(sm["arm_offset"]) - Vector2(sm["pivot"]))
-	_xf_base()
+	draw_texture(T("smith_t%d_%s" % [e[0], pose]), so)
+	var hm: Dictionary = ArtMeta.M["hammer_t%d" % e[1]]
+	var hand := smith_grip(e[0], pose)
+	var psi := hammer_psi(sol, pose)
+	var gd: Vector2 = sol["gdelta"] if pose == "strike" else Vector2.ZERO
+	var rot := psi - (Vector2(hm["face"]) - Vector2(hm["grip"]) - gd).angle()
+	_draw_hammer(hand, rot, game.lv["hammer"], 1.0, Color.WHITE, gd)
+	# маска кисти: пальцы поверх рукояти
+	draw_texture(T("smith_t%d_%s_fist" % [e[0], pose]), so + Vector2(ArtMeta.M["smithf_t%d_%s" % [e[0], pose]]["fist_off"]))
+	var flash_on: bool = mode == Mode.FORGE and game.flash_active()
 	var amod := Color(1.0, 1.0 - 0.30 * heat, 1.0 - 0.45 * heat)
 	var ao := _anvil_origin(e[2])
 	_draw_anvil(ao, game.lv["anvil"], 1.0, amod, bump)
+	if flash_on:
+		var fp := 0.55 + 0.45 * sin(_t * 18.0)
+		var wp := strike_point()
+		glow(wp.x, wp.y - 6, 90, 56, Color(1.0, 0.95, 0.5, 0.30 * fp), 6)
+		glow(wp.x, wp.y - 6, 46, 30, Color(1.0, 1.0, 0.8, 0.45 * fp), 4)
 	var T0: Vector2 = sol["T"]
 	if heat > 0.05:
 		var ec := Color(1.0, 0.25, 0.1, minf(0.9, heat * heat * 1.1 + 0.1))
@@ -713,6 +1053,7 @@ func _draw_forge(live: bool) -> void:
 		wmod = Color(0.8, 0.25, 0.15)
 	draw_texture(T("workpiece"), Vector2(T0.x - 52, T0.y - 22 + bump), wmod)
 	glow(T0.x, T0.y - 8, 100 + 30 * heat, 40 + 16 * heat, Color(1.0, 0.5, 0.15, 0.10 + 0.20 * heat), 3)
+	_draw_gate()
 	# уголок пса поверх фона пола
 	var dl: int = game.home_level("dog")
 	_draw_dog_corner(F_BED, F_BOWL, F_BAG, F_TREAT, dl, 1.0, game.bowl_full())
@@ -756,8 +1097,8 @@ func _draw_parts() -> void:
 func _draw_forge_fx(pose: String, over: bool, T0: Vector2) -> void:
 	if pose == "wind" or pose == "strike":
 		draw_texture(T("swoosh"), Vector2(T0.x - 150, T0.y - 220), Color(1, 1, 1, 0.55))
-	var a := Time.get_ticks_msec() - _anim_start
-	if a >= 40 and a < 110:
+	var a := Time.get_ticks_msec() - _contact_ms
+	if a >= 0 and a < 70:
 		var f := Color(1.0, 0.95, 0.6, 0.95)
 		rc(T0.x - 10, T0.y - 12, 22, 12, f)
 		rc(T0.x - 2, T0.y - 40, 4, 36, f)
@@ -883,16 +1224,20 @@ func _draw_shop_items() -> void:
 
 # ================================================================== ДОМ
 const HOME_RECTS := {
-	"light": Rect2(560, 520, 150, 260),
-	"plant": Rect2(24, 500, 250, 280),
-	"dog": Rect2(270, 640, 320, 150),
+	"light": Rect2(600, 520, 110, 260),
+	"plant": Rect2(24, 600, 190, 180),
+	"tv": Rect2(206, 650, 90, 126),
+	"armchair": Rect2(280, 650, 120, 126),
+	"rug": Rect2(356, 740, 170, 36),
+	"dog": Rect2(380, 690, 150, 90),
+	"player": Rect2(540, 650, 96, 126),
 }
 
 
 func home_item_at(units: Vector2) -> String:
 	var a := units_to_art(units)
-	for id in ["light", "plant", "dog"]:
-		if HOME_RECTS[id].grow(8).has_point(a):
+	for id in ["tv", "armchair", "player", "light", "dog", "plant", "rug"]:
+		if HOME_RECTS[id].has_point(a):
 			return id
 	return ""
 
@@ -990,7 +1335,17 @@ func _draw_home() -> void:
 	tile("wood_tile", Rect2(24, 760, 672, 48), Color(0.9, 0.85, 0.95))
 	rc(24, 760, 672, 4, Color("#c98b4e"))
 	# ветки дома
+	if game.home_level("rug") >= 1:
+		_draw_rug(1.0)
 	_draw_plant(plant_lv, 1.0)
+	if plant_lv >= 1:
+		_draw_gifts(Vector2(126.0 if Cfg.home_tier(plant_lv) != 3 else 100.0, 772.0), game.story_count())
+	if game.home_level("tv") >= 1:
+		_draw_tv(1.0)
+	if game.home_level("armchair") >= 1:
+		_draw_armchair(1.0)
+	if game.home_level("player") >= 1:
+		_draw_player(1.0)
 	_draw_dog_corner(H_BED, H_BOWL, H_BAG, H_TREAT, dog_lv, 1.0, game.bowl_full())
 	_draw_dog()
 	_draw_light(light_lv, 1.0)
@@ -1012,6 +1367,7 @@ func _draw_home() -> void:
 		_draw_light_fx(light_lv)
 	else:
 		rc(32, 264, 656, 496, Color(0.02, 0.04, 0.16, 0.46))
+	_draw_tv_fx()
 	# предпросмотр покупки: призрак следующей ступени в комнате
 	if preview_home:
 		_home_preview()
@@ -1033,4 +1389,12 @@ func _home_preview() -> void:
 			_draw_plant(nxt, alpha)
 		"dog":
 			_draw_dog_corner(H_BED, H_BOWL, H_BAG, H_TREAT, nxt, alpha, nxt == 1 or game.bowl_full())
+		"rug":
+			_draw_rug(alpha)
+		"tv":
+			_draw_tv(alpha)
+		"armchair":
+			_draw_armchair(alpha)
+		"player":
+			_draw_player(alpha)
 	dashed(HOME_RECTS[br], Color("#ffd266"))

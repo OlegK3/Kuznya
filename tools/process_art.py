@@ -25,7 +25,7 @@ OUT = os.path.join(ROOT, "art")
 os.makedirs(OUT, exist_ok=True)
 
 # масштабы «исходник -> мир» (мир: сцена 720 px шириной)
-SC = dict(hammer=0.50, anvil=0.67, smith=1.0, dog=0.45, bed=0.50, bowl=0.26, bag=0.34, treat=0.30,
+SC = dict(frame=0.50, hammer=0.50, anvil=0.67, smith=1.0, dog=0.45, bed=0.50, bowl=0.26, bag=0.34, treat=0.30,
           lamp=0.58, plant=0.80, win_lamp=0.24, win_plant=0.34)
 
 meta = {}
@@ -80,7 +80,7 @@ def hammer_geometry(im):
     fm = hm.copy()
     fm[hm] = perp > perp.max() - 5
     F = np.array([xs[fm].mean(), ys[fm].mean()])
-    G = B + d * 0.20 * L
+    G = B + d * 0.12 * L
     return B, H, F, G, math.degrees(math.atan2(d[1], d[0])), L
 
 
@@ -185,6 +185,41 @@ def do_smiths():
                                      arm_len=float(np.linalg.norm(fist - np.array(PIVOT))))
 
 
+
+# ---------------------------------------------------------------- кадры кузнеца smith_tN_* (1024x1024, ноги на y=922)
+# Центр кулака (хват) в координатах исходного кадра. Проверено по наложению (tools/check_frames.py).
+FIST = {
+    1: {"idle": (665, 620), "wind": (675, 250), "strike": (838, 435), "rebound": (695, 490)},
+    2: {"idle": (665, 620), "wind": (675, 250), "strike": (830, 428), "rebound": (695, 490)},
+    3: {"idle": (365, 635), "wind": (335, 245), "strike": (735, 517), "rebound": (470, 500)},
+    4: {"idle": (665, 620), "wind": (675, 250), "strike": (818, 396), "rebound": (695, 490)},
+}
+FIST_R = 46
+
+
+def do_smith_frames():
+    s = SC["frame"]
+    for t in range(1, 5):
+        for f in ("idle", "wind", "strike", "rebound"):
+            im = Image.open(os.path.join(SRC, "smith_t%d_%s.png" % (t, f))).convert("RGBA")
+            out = crisp(im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS))
+            save(out, "smith_t%d_%s" % (t, f))
+            fx, fy = FIST[t][f]
+            a = np.array(im)
+            yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+            disc = (xx - fx) ** 2 + (yy - fy) ** 2 <= FIST_R ** 2
+            a[:, :, 3] = np.where(disc, a[:, :, 3], 0)
+            a[a[:, :, 3] == 0] = 0
+            m = Image.fromarray(a)
+            bb = m.getbbox()
+            mc = crisp(m.crop(bb).resize((max(1, round((bb[2] - bb[0]) * s)), max(1, round((bb[3] - bb[1]) * s))), Image.LANCZOS))
+            save(mc, "smith_t%d_%s_fist" % (t, f))
+            bb_all = im.getbbox()
+            meta["smithf_t%d_%s" % (t, f)] = dict(grip=[fx * s, fy * s], fist_off=[bb[0] * s, bb[1] * s],
+                                                  feet=bb_all[3] * s, size=[out.width, out.height])
+        # портрет для карточек
+
+
 # ---------------------------------------------------------------- собака, миска, лежанки
 def bottom_anchor(im):
     a = np.array(im)[:, :, 3] > 40
@@ -240,6 +275,68 @@ def do_dog_and_home():
         save(load("dog_bed_%d" % i), "bed_big_t%d" % i)
 
 
+# ---------------------------------------------------------------- щенок (3 возраста), калитка, новые предметы
+POSES = ("idle", "wag1", "wag2", "hungry", "bark", "walk1", "walk2", "eat", "sleep")
+PUP_SRC = {"idle": "puppy_idle", "wag1": "puppy_wag_1", "wag2": "puppy_wag_2", "hungry": "puppy_hungry",
+           "bark": "puppy_bark", "walk1": "puppy_walk_1", "walk2": "puppy_walk_2", "eat": "puppy_eat", "sleep": "puppy_sleep"}
+# взрослый пёс: основа — исходные dog_*; для поз без аналога берём ближайшую
+ADULT_SRC = {"idle": "dog_idle", "wag1": "dog_idle", "wag2": "dog_idle", "hungry": "dog_hungry", "bark": "dog_bark",
+             "walk1": "dog_leave", "walk2": "dog_leave", "eat": "dog_hungry", "sleep": None}
+AGE_SCALE = {0: (0.25, 0.25), 1: (0.295, 0.28)}    # щенок; подросток — корпус и лапы чуть длиннее
+ADULT_SLEEP_SCALE = (0.36, 0.36)
+
+
+def trimmed_scaled(im, sx, sy):
+    w, h = max(1, round(im.width * sx)), max(1, round(im.height * sy))
+    out = crisp(im.resize((w, h), Image.LANCZOS))
+    bb = out.getbbox()
+    return out.crop(bb), bb
+
+
+def do_dogs_new():
+    for age in (0, 1, 2):
+        for pose in POSES:
+            if age < 2:
+                sx, sy = AGE_SCALE[age]
+                im = load(PUP_SRC[pose])
+            elif ADULT_SRC[pose] is None:
+                sx, sy = ADULT_SLEEP_SCALE
+                im = load(PUP_SRC[pose])
+            else:
+                sx = sy = SC["dog"]
+                im = load(ADULT_SRC[pose])
+            out, bb = trimmed_scaled(im, sx, sy)
+            ax, ay = bottom_anchor(out)
+            name = "dg%d_%s" % (age, pose)
+            save(out, name)
+            meta[name] = dict(size=[out.width, out.height], anchor=[ax, ay])
+            flip = out.transpose(Image.FLIP_LEFT_RIGHT)
+            save(flip, name + "_r")
+            meta[name + "_r"] = dict(size=[out.width, out.height], anchor=[out.width - ax, ay])
+
+
+GATE_SC = 0.40
+NEW_ITEMS = {"armchair": 0.34, "television": 0.28, "rug_home": 0.40, "record_player": 0.28,
+             "courtyard_lantern": 0.26, "forge_sign": 0.27}
+
+
+def do_gate_and_items():
+    for st in ("closed", "ajar", "open", "frame"):
+        im = load("gate_" + st)
+        out = crisp(im.resize((round(im.width * GATE_SC), round(im.height * GATE_SC)), Image.LANCZOS))
+        save(out, "gate_" + st)
+        bb = out.getbbox()
+        meta["gate_" + st] = dict(size=[out.width, out.height], anchor=[(bb[0] + bb[2]) / 2.0, float(bb[3])],
+                                  box=[bb[0], bb[1], bb[2], bb[3]])
+    for n, k in NEW_ITEMS.items():
+        im = load(n)
+        out = scaled(im, k)
+        ax, ay = bottom_anchor(out)
+        save(out, n)
+        meta[n] = dict(size=[out.width, out.height], anchor=[out.width / 2.0, float(out.height)])
+        save(im, n + "_big")
+
+
 def gd_value(v):
     if isinstance(v, dict):
         return "{" + ", ".join('"%s": %s' % (k, gd_value(x)) for k, x in v.items()) + "}"
@@ -267,7 +364,10 @@ def main():
     do_hammers()
     do_anvils()
     do_smiths()
+    do_smith_frames()
     do_dog_and_home()
+    do_dogs_new()
+    do_gate_and_items()
     write_meta()
     print("ok:", len(meta), "записей метаданных")
 

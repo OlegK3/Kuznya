@@ -137,10 +137,14 @@ func _run() -> void:
 	await click(bw.get_center())
 	await process_frame
 	ok(main.feed_layer.visible and g.coins == 20, "тап по миске открывает окно кормления без списания")
-	ok(main.feed_btn.text.contains("Покормить") and main.feed_btn.text.contains("3"), "кнопка: «%s»" % main.feed_btn.text)
+	var fcost: int = g.feed_cost()
+	var btxt := ""
+	for lb in main.feed_btn.find_children("*", "Label", true, false):
+		btxt += (lb as Label).text + " "
+	ok(btxt.contains("Покормить") and btxt.contains(str(fcost)), "кнопка: «%s», цена растёт с доходом (доход %d → %d)" % [btxt.strip_edges(), g.base_pay(), fcost])
 	await shot("05_feed")
 	await click_ctrl(main.feed_btn)
-	ok(g.coins == 17 and g.dog_t < 0.5 and not main.feed_layer.visible, "кормление списало 3 монеты один раз")
+	ok(g.coins == 20 - fcost and g.dog_t < 0.5 and not main.feed_layer.visible, "кормление списало %d монет один раз" % fcost)
 	g.dog_t = 330.0
 	await process_frame
 	ok(g.dog_state() == "hungry", "голодный пёс")
@@ -161,5 +165,66 @@ func _run() -> void:
 	await click(dr.get_center())
 	ok(g.coins == coins_g + g.base_pay(), "на месте ушедшего пса тап снова принадлежит сцене (удар)")
 
+	await extra_e2e()
 	print("\nИтого провалено: %d" % fails)
 	quit(1 if fails > 0 else 0)
+
+
+func extra_e2e() -> void:
+	print("# Настройки, звук и кнопка «Назад»")
+	await click_ctrl(find("Nav_forge"))
+	main.scene.pose_override = ""
+	var c0: int = g.coins
+	await click_ctrl(find("SettingsButton"))
+	ok(main.settings_layer.visible, "шестерёнка открывает панель настроек")
+	await click(Vector2(270, 900))
+	ok(g.coins == c0 and main.settings_layer.visible, "тап по сцене под панелью не куёт и не закрывает панель сразу")
+	g.muted = false
+	main.audio.muted = false
+	await click_ctrl(find("SoundToggle"))
+	ok(g.muted and main.audio.muted, "переключатель «Звук игры» выключает звук")
+	main.audio.play_melody()
+	ok(not main.audio.is_melody(), "при выключенном звуке музыка не запускается")
+	await click_ctrl(find("SoundToggle"))
+	ok(not g.muted and not main.audio.muted, "и включает обратно")
+	var saved := FileAccess.get_file_as_string(g.save_path)
+	g.save_game()
+	ok(FileAccess.get_file_as_string(g.save_path).contains("\"muted\":false"), "настройка звука сохраняется")
+	main.handle_back()
+	ok(not main.settings_layer.visible, "Назад закрывает настройки")
+	await click_ctrl(find("Nav_home"))
+	main.handle_back()
+	ok(main.view == SceneView.Mode.FORGE, "Назад из дома возвращает в кузню")
+	main.scene.letter_id = "hinges"
+	main.set_view(SceneView.Mode.LETTER)
+	main.handle_back()
+	ok(main.view == SceneView.Mode.MAIL, "Назад из письма → почта")
+	main.handle_back()
+	ok(main.view == SceneView.Mode.FORGE, "Назад из почты → кузня")
+
+	print("# Дом: предметы и тапы")
+	g.coins = 5000
+	for id in ["armchair", "tv", "rug", "player"]:
+		print("buy ", id, g.buy_home(id))
+	await click_ctrl(find("Nav_home"))
+	var tvr: Rect2 = Rect2(main.scene.units_rect(SceneView.HOME_RECTS["tv"]))
+	var tv0: bool = main.scene.tv_on
+	await click(tvr.get_center())
+	ok(main.scene.tv_on != tv0, "тап по телевизору включает экран")
+	await click(tvr.get_center())
+	ok(main.scene.tv_on == tv0, "и выключает")
+	var plr: Rect2 = Rect2(main.scene.units_rect(SceneView.HOME_RECTS["player"]))
+	g.muted = false
+	main.audio.muted = false
+	await click(plr.get_center())
+	ok(main.scene.player_on and main.audio.is_melody(), "тап по проигрывателю запускает мелодию")
+	main.audio.muted = true
+	g.muted = true
+	ok(not main.audio.is_melody(), "выключение звука останавливает уже играющую мелодию")
+	main.scene.player_on = false
+	g.muted = false
+	main.audio.muted = false
+	await shot("07_home_items")
+	for k in ["Chip_armchair", "Chip_tv", "Chip_light", "Chip_rug", "Chip_player", "Chip_plant", "Chip_dog"]:
+		ok(find(k) != null, "в панели дома есть " + k)
+	await click_ctrl(find("Nav_forge"))
